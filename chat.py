@@ -32,8 +32,13 @@ MAX_SEARCH = 30
 
 
 class MessageIn(BaseModel):
+    """Сообщение: текст, голосовое — или и то и другое."""
+
     to: str = Field(min_length=1, max_length=64)
-    text: str = Field(min_length=1, max_length=MAX_MESSAGE)
+    text: str = Field(default="", max_length=MAX_MESSAGE)
+    audio: str = Field(default="", max_length=4_000_000)
+    audio_mime: str = Field(default="", max_length=80)
+    audio_duration: int = Field(default=0, ge=0, le=600)
 
 
 class ReadIn(BaseModel):
@@ -334,7 +339,10 @@ def threads(student: dict = Depends(_current)) -> dict:
         items.append(
             {
                 **_person(person),
-                "last_text": last.get("text") or "",
+                "last_text": (
+                    (last.get("text") or "").strip()
+                    or ("Голосовое сообщение" if last.get("audio") else "")
+                ),
                 "last_time": _iso(last.get("created_at")),
                 "last_from_me": str(last.get("sender_id")) == me,
                 "unread": info["unread"],
@@ -383,6 +391,9 @@ def conversation(
                 "id": row.get("id"),
                 "from_me": sender == me,
                 "text": row.get("text") or "",
+                "audio": row.get("audio") or "",
+                "audio_mime": row.get("audio_mime") or "",
+                "audio_duration": row.get("audio_duration") or 0,
                 "time": _iso(row.get("created_at")),
                 "read": bool(row.get("read_at")),
             }
@@ -396,11 +407,12 @@ def send(
     body: MessageIn,
     student: dict = Depends(_current),
 ) -> dict:
-    """Отправляет сообщение."""
+    """Отправляет сообщение: текст или голосовое."""
     me = student["id"]
     text = body.text.strip()
+    audio = (body.audio or "").strip()
 
-    if not text:
+    if not text and not audio:
         raise HTTPException(status_code=422, detail="Пустое сообщение")
 
     if body.to == me:
@@ -416,6 +428,9 @@ def send(
         "sender_id": me,
         "receiver_id": body.to,
         "text": text,
+        "audio": audio,
+        "audio_mime": (body.audio_mime or "audio/webm") if audio else "",
+        "audio_duration": body.audio_duration if audio else 0,
         "read_at": None,
         "created_at": _now(),
     }

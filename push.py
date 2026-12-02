@@ -40,6 +40,41 @@ WK3bH8xU4FQk1yq8bN8oBotWFrQ+o742Yh6PSJ2HujheArx16ioTn9ah
 -----END PRIVATE KEY-----
 """
 
+# py_vapid (внутри pywebpush) ждёт ключ НЕ в PEM, а в base64url от DER.
+# Это тот же самый ключ, просто в другом формате.
+VAPID_PRIVATE_B64 = (
+    "MIGHAgEAMBMGByqGSM49AgEGCCqGSM49AwEHBG0wawIBAQQgeC1WmncfmwLwWvaT"
+    "GEps41lfpRzpy1dSYyoZ91dmIbmhRANCAAQ5URLdy-xIdollHsy81dtobuMcN3Tx"
+    "WK3bH8xU4FQk1yq8bN8oBotWFrQ-o742Yh6PSJ2HujheArx16ioTn9ah"
+)
+
+
+def _private_key() -> str:
+    """Приватный ключ в формате, который понимает py_vapid."""
+    custom = _env("VAPID_PRIVATE_KEY")
+
+    if not custom:
+        return VAPID_PRIVATE_B64
+
+    # Если задали PEM — переводим в base64url от DER.
+    if "BEGIN PRIVATE KEY" in custom:
+        try:
+            import base64
+
+            from cryptography.hazmat.primitives import serialization
+
+            key = serialization.load_pem_private_key(custom.encode(), password=None)
+            der = key.private_bytes(
+                encoding=serialization.Encoding.DER,
+                format=serialization.PrivateFormat.PKCS8,
+                encryption_algorithm=serialization.NoEncryption(),
+            )
+            return base64.urlsafe_b64encode(der).rstrip(b"=").decode()
+        except Exception:  # noqa: BLE001
+            return VAPID_PRIVATE_B64
+
+    return custom
+
 
 def _env(name: str, default: str = "") -> str:
     import os
@@ -213,45 +248,61 @@ def unsubscribe(
 
 
 def _send_one(sub: dict, title: str, body: str, url: str, kind: str) -> bool:
+    """Отправляет одно уведомление. Возвращает True при успехе.
+
+    Важно: webpush() в pywebpush НЕ принимает urgency — важность задаётся
+    заголовком Urgency. Раньше параметр передавался напрямую, из-за чего
+    каждый вызов падал с TypeError и уведомления молча не доходили.
+    """
+    endpoint = sub.get("endpoint") or ""
+
+    if not endpoint.startswith("https://"):
+        return False
+
+    p256dh = sub.get("p256dh") or ""
+    auth_key = sub.get("auth") or ""
+
+    if not p256dh or not auth_key:
+        return False
+
     try:
-        from pywebpush import WebPushException, webpush
+        from pywebpush import webpush
+    except ImportError as error:
+        print(f"[push] pywebpush не установлен: {error}", flush=True)
+        return False
 
-        endpoint = sub.get("endpoint") or ""
-        if not endpoint.startswith("https://"):
-            return False
+    payload = json.dumps(
+        {"title": title, "body": body, "url": url, "kind": kind},
+        ensure_ascii=False,
+    )
 
-        data = json.dumps(
-            {"title": title, "body": body, "url": url, "kind": kind},
-            ensure_ascii=False,
-        )
+    urgency = "high" if kind in ("maintenance", "warning") else "normal"
 
-        urgency = "high" if kind in ("maintenance", "warning") else "normal"
-
+    try:
         response = webpush(
             subscription_info={
                 "endpoint": endpoint,
-                "keys": {
-                    "p256dh": sub.get("p256dh", ""),
-                    "auth": sub.get("auth", ""),
-                },
+                "keys": {"p256dh": p256dh, "auth": auth_key},
             },
-            data=data.encode(),
-            vapid_private_key=_env("VAPID_PRIVATE_KEY", VAPID_PRIVATE_PEM),
+            data=payload.encode(),
+            vapid_private_key=_private_key(),
             vapid_claims={"sub": VAPID_SUBJECT},
             ttl=86400,
-            urgency=urgency,
+            headers={"Urgency": urgency},
             timeout=15,
         )
 
-        # 404/410 — подписка отозвана; 201 — успешно отправлено.
         return response.status_code in (200, 201, 202, 204)
 
-    except WebPushException as error:
-        # Подписка больше недействительна
-        if error.response is not None and error.response.status_code in (404, 410):
-            return True  # клиент сам почистит
-        return False
-    except Exception:  # noqa: BLE001
+    except Exception as error:  # noqa: BLE001
+        # 404/410 — подписка отозвана браузером, это нормально.
+        status = getattr(getattr(error, "response", None), "status_code", None)
+
+        if status in (404, 410):
+            return True
+
+        print(f"[push] не отправлено: {type(error).__name__}: {str(error)[:200]}",
+              flush=True)
         return False
 
 
@@ -290,3 +341,44 @@ def on_notice_created(notice: dict, students: list[str] | None = None) -> int:
         return sent
 
     return send_notification(None, title, text, "", kind)
+
+
+# --------------------------------------------------------------------------
+# Проверка из админки
+# --------------------------------------------------------------------------
+
+
+@router.get("/push/stats")
+def push_stats(student: dict = Depends(_current)) -> dict:
+    """Есть ли подписка у этого устройства/ученика."""
+    mine = _subs_for(student["id"])
+
+    return {
+        "total": len(_all_subs()),
+        "mine": len(mine),
+        "enabled": bool(mine),
+    }
+
+
+@router.post("/push/test")
+def push_test(student: dict = Depends(_current)) -> dict:
+    """Тестовое уведомление себе — чтобы проверить, что push работает."""
+    sent = send_notification(
+        student["id"],
+        "NSO Diary",
+        "Проверка уведомлений — если вы это видите, всё работает.",
+        "/chat.html",
+        "info",
+    )
+
+    mine = _subs_for(student["id"])
+
+    return {
+        "sent": sent,
+        "subscriptions": len(mine),
+        "ok": sent > 0,
+        "hint": (
+            "" if sent
+            else "Подписка не сохранилась или push не установлен на сервере"
+        ),
+    }
