@@ -1365,7 +1365,7 @@ class BookmarkLessonIn(BaseModel):
     room: str = Field(default="", max_length=60)
     start_time: str = Field(default="", max_length=16)
     end_time: str = Field(default="", max_length=16)
-    homework: str = Field(default="", max_length=2000)
+    homework: str = Field(default="", max_length=20000)
     marks: list[str] = Field(default_factory=list)
 
 

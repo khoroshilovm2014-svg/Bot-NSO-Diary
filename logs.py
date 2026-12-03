@@ -20,6 +20,9 @@ MEMORY_LIMIT = 500
 
 _MEMORY: deque[dict] = deque(maxlen=MEMORY_LIMIT)
 
+# Создана ли таблица в базе (для подсказки в админке).
+_STATE: dict[str, bool] = {"table_ok": True}
+
 # Действия, которые стоит записывать отдельно (понятное имя для админа).
 ACTIONS = {
     "auth/login": "Вход по логину",
@@ -143,21 +146,46 @@ def write(
             "detail": (detail or "")[:500],
         }
 
+        # Дублируем в память ВСЕГДА: если таблицы нет или база легла,
+        # админ всё равно увидит свежие записи.
+        _MEMORY.append(row)
+
         if not _has_supabase():
-            _MEMORY.append(row)
             return
+
+        # Колонка id — bigserial: номер выдаёт сама база. Если отправить
+        # сюда uuid, Postgres ответит ошибкой и НИ ОДНА запись не сохранится.
+        payload = dict(row)
+        payload.pop("id", None)
 
         try:
             _store()._request(
-                "POST", "activity_log", body=row, prefer="return=minimal"
+                "POST", "activity_log", body=payload, prefer="return=minimal"
             )
-        except Exception:  # noqa: BLE001
+            _STATE["table_ok"] = True
+        except Exception as error:  # noqa: BLE001
             # Таблицы ещё нет или сеть отвалилась — не роняем запрос.
-            _MEMORY.append(row)
+            _STATE["table_ok"] = False
+            print(f"[log] не записано: {type(error).__name__}: {str(error)[:160]}",
+                  flush=True)
 
     except Exception:  # noqa: BLE001
         # Журнал не должен мешать работе приложения.
         pass
+
+
+def _memory_rows(limit: int, offset: int = 0, action: str = "",
+                 student_id: str = "") -> list[dict]:
+    """Записи из памяти процесса — запасной вариант без базы."""
+    rows = list(reversed(_MEMORY))
+
+    if action:
+        rows = [r for r in rows if r.get("action") == action]
+
+    if student_id:
+        rows = [r for r in rows if str(r.get("student_id")) == student_id]
+
+    return rows[offset: offset + limit]
 
 
 def _rows(limit: int, offset: int = 0, action: str = "",
@@ -187,9 +215,19 @@ def _rows(limit: int, offset: int = 0, action: str = "",
         params["student_id"] = "eq." + student_id
 
     try:
-        return _store()._request("GET", "activity_log", params=params) or []
+        rows = _store()._request("GET", "activity_log", params=params) or []
+        _STATE["table_ok"] = True
+
+        if rows:
+            return rows
+
+        # Пусто в базе — покажем то, что накопилось в памяти.
+        return _memory_rows(limit, offset, action, student_id)
+
     except Exception:  # noqa: BLE001
-        return []
+        # Таблицы нет — работаем на памяти.
+        _STATE["table_ok"] = False
+        return _memory_rows(limit, offset, action, student_id)
 
 
 def _admin_guard():
@@ -234,7 +272,12 @@ def admin_logs(
             }
         )
 
-    return {"items": items, "actions": ACTIONS}
+    return {
+        "items": items,
+        "actions": ACTIONS,
+        "table_ok": _STATE.get("table_ok", True),
+        "memory": len(_MEMORY),
+    }
 
 
 @router.get("/admin/logs/summary")

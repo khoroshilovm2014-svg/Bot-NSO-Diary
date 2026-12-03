@@ -25,6 +25,25 @@ router = APIRouter(tags=["chat"])
 # Человек считается в сети, если был на сайте последние 3 минуты.
 ONLINE_MINUTES = 3
 
+# Основатель проекта — его сообщения подсвечиваются голубым.
+# Можно переопределить переменной окружения OWNER_IDS (через запятую).
+OWNER_IDS = {
+    item.strip()
+    for item in (
+        __import__("os").environ.get("OWNER_IDS")
+        or "7bd86473-6cb6-4579-8ecb-8dff07375be1"
+    ).split(",")
+    if item.strip()
+}
+
+
+def _is_owner(student_id) -> bool:
+    """Это основатель проекта?"""
+    if not student_id:
+        return False
+
+    return str(student_id) in OWNER_IDS
+
 # Ограничения
 MAX_MESSAGE = 4000
 MAX_SEARCH = 30
@@ -240,7 +259,7 @@ def _students() -> list[dict]:
             "GET",
             "students",
             params={
-                "select": "id,full_name,class_name,avatar_url,avatar_color,last_seen",
+                "select": "id,full_name,class_name,avatar_url,avatar_color,last_seen,login",
                 "limit": "1000",
             },
         ) or []
@@ -266,6 +285,7 @@ def _person(row: dict) -> dict:
         "avatar_color": row.get("avatar_color") or "blue",
         "online": _online(row),
         "last_seen": _iso(row.get("last_seen")),
+        "is_owner": _is_owner(row.get("id")),
     }
 
 
@@ -510,6 +530,45 @@ def threads(student: dict = Depends(_current)) -> dict:
     return {"items": items, "unread": total}
 
 
+@router.get("/chat/person/{person_id}")
+def person_card(
+    person_id: str,
+    student: dict = Depends(_current),
+) -> dict:
+    """Карточка ученика — открывается по нажатию на имя в чате."""
+    lookup = {row.get("id"): row for row in _students()}
+    row = lookup.get(person_id)
+
+    if not row:
+        raise HTTPException(status_code=404, detail="Ученик не найден")
+
+    data = _person(row)
+
+    # Немного статистики для карточки.
+    marks: list[dict] = []
+
+    try:
+        marks = getattr(_store(), "list_marks", lambda _: [])(person_id) or []
+    except Exception:  # noqa: BLE001
+        marks = []
+
+    numbers = []
+
+    for item in marks:
+        try:
+            numbers.append(float(str(item.get("mark") or "").replace(",", ".")))
+        except ValueError:
+            continue
+
+    data["marks"] = len(numbers)
+    data["average"] = (
+        round(sum(numbers) / len(numbers), 2) if numbers else None
+    )
+    data["bio"] = row.get("bio") or ""
+
+    return {"person": data}
+
+
 @router.get("/chat/with/{person_id}")
 def conversation(
     person_id: str,
@@ -544,6 +603,11 @@ def conversation(
             {
                 "id": row.get("id"),
                 "from_me": sender == me,
+                "sender_id": sender,
+                "name": (person.get("full_name") or ""),
+                "avatar_url": person.get("avatar_url") or "",
+                "avatar_color": person.get("avatar_color") or "blue",
+                "is_owner": _is_owner(sender),
                 "text": row.get("text") or "",
                 "time": _iso(row.get("created_at")),
                 "read": bool(row.get("read_at")),
@@ -698,7 +762,7 @@ def group_messages(
 
     touch(me)
 
-    names = {row.get("id"): row.get("full_name") or "" for row in _students()}
+    lookup = {row.get("id"): row for row in _students()}
 
     rows = _rows(
         "chat_group_messages",
@@ -712,12 +776,17 @@ def group_messages(
             continue
 
         sender = str(row.get("sender_id") or "")
+        author = lookup.get(sender) or {}
 
         items.append(
             {
                 "id": row.get("id"),
                 "from_me": sender == me,
-                "name": names.get(sender, "Ученик"),
+                "sender_id": sender,
+                "name": author.get("full_name") or "Ученик",
+                "avatar_url": author.get("avatar_url") or "",
+                "avatar_color": author.get("avatar_color") or "blue",
+                "is_owner": _is_owner(sender),
                 "text": row.get("text") or "",
                 "time": _iso(row.get("created_at")),
             }
