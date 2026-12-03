@@ -578,11 +578,16 @@ def _profile_payload(student: dict, store) -> ProfileOut:
         marks = []
 
     numbers = []
+
     for row in marks:
-        try:
-            numbers.append(float(str(row.get("mark") or "").replace(",", ".")))
-        except ValueError:
-            continue
+        # «5/4» — две оценки в одной записи: считаем обе.
+        raw = str(row.get("mark") or "").replace(",", ".").strip()
+
+        for piece in raw.replace("/", " ").split():
+            try:
+                numbers.append(float(piece))
+            except ValueError:
+                continue
 
     average = round(sum(numbers) / len(numbers), 2) if numbers else None
 
@@ -1535,15 +1540,15 @@ def ingest_bookmarklet(body: BookmarkIn, store=Depends(get_store)) -> BookmarkOu
     page_labels: dict[tuple[str, str, str], tuple[str, str]] = {}
 
     for item in body.grades:
-        for piece in split_marks(item.mark):
-            key = mark_key(item.subject, piece, item.mark_date)
-            if key is None:
-                continue
+        # Дробь «5/4» — это ОДНА запись журнала, так её и храним.
+        key = mark_key(item.subject, item.mark, item.mark_date)
+        if key is None:
+            continue
 
-            page_counts[key] += 1
-            page_labels.setdefault(
-                key, ((item.subject or "").strip(), piece)
-            )
+        page_counts[key] += 1
+        page_labels.setdefault(
+            key, ((item.subject or "").strip(), (item.mark or "").strip())
+        )
 
     # --- недельный дневник ---
     diary_counts: Counter = Counter()
@@ -1553,15 +1558,14 @@ def ingest_bookmarklet(body: BookmarkIn, store=Depends(get_store)) -> BookmarkOu
 
         for lesson in day.lessons:
             for mark in lesson.marks or []:
-                for piece in split_marks(mark):
-                    key = mark_key(lesson.subject, piece, day_date)
-                    if key is None:
-                        continue
+                key = mark_key(lesson.subject, mark, day_date)
+                if key is None:
+                    continue
 
-                    diary_counts[key] += 1
-                    page_labels.setdefault(
-                        key, ((lesson.subject or "").strip(), piece)
-                    )
+                diary_counts[key] += 1
+                page_labels.setdefault(
+                    key, ((lesson.subject or "").strip(), (mark or "").strip())
+                )
 
     def build_rows(counts: Counter) -> list[dict]:
         """Разворачивает счётчики обратно в строки оценок."""

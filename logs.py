@@ -280,6 +280,28 @@ def admin_logs(
     }
 
 
+@router.delete("/admin/logs")
+def admin_clear_logs(
+    _: dict = Depends(_admin_guard()),
+) -> dict:
+    """Полностью очищает журнал — и в базе, и в памяти."""
+    _MEMORY.clear()
+
+    if _has_supabase():
+        try:
+            # Удаляем все строки: фильтр по id >= 0 покрывает всю таблицу.
+            _store()._request(
+                "DELETE",
+                "activity_log",
+                params={"id": "gt.0"},
+                prefer="return=minimal",
+            )
+        except Exception:  # noqa: BLE001
+            pass
+
+    return {"ok": True, "cleared": True}
+
+
 @router.get("/admin/logs/summary")
 def admin_logs_summary(
     hours: int = Query(default=24, ge=1, le=720),

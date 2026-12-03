@@ -13,6 +13,7 @@
 from __future__ import annotations
 
 import hashlib
+import time
 import uuid
 from datetime import datetime, timedelta, timezone
 
@@ -36,13 +37,59 @@ OWNER_IDS = {
     if item.strip()
 }
 
+# Дополнительно узнаём основателя по имени — если он зашёл с нового
+# устройства, у него другой id, но имя то же.
+OWNER_NAMES = {
+    "хорошилов михаил",
+    "михаил хорошилов",
+}
+
 
 def _is_owner(student_id) -> bool:
     """Это основатель проекта?"""
     if not student_id:
         return False
 
-    return str(student_id) in OWNER_IDS
+    return str(student_id) in OWNER_IDS or _owner_by_name(str(student_id))
+
+
+def _owner_by_name(student_id: str) -> bool:
+    try:
+        row = _lookup_row(student_id)
+    except Exception:  # noqa: BLE001
+        return False
+
+    if not row:
+        return False
+
+    name = " ".join((row.get("full_name") or "").lower().split())
+
+    return name in OWNER_NAMES
+
+
+def _lookup_row(student_id: str) -> dict:
+    """Строка ученика по id — с коротким кешем на время запроса."""
+    key = str(student_id)
+    now = time.time()
+
+    cached = _LOOKUP_CACHE.get(key)
+
+    # Кеш на минуту: имя и аватар могут поменяться.
+    if cached and now - cached[0] < 60:
+        return cached[1]
+
+    found = {}
+
+    for row in _students():
+        if str(row.get("id")) == key:
+            found = row
+            break
+
+    _LOOKUP_CACHE[key] = (now, found)
+    return found
+
+
+_LOOKUP_CACHE: dict[str, tuple] = {}
 
 # Ограничения
 MAX_MESSAGE = 4000
@@ -361,23 +408,13 @@ def _ensure_group(group_id: str, name: str, kind: str,
 
 
 def _my_groups(student: dict) -> list[dict]:
-    """Группы, доступные ученику: общий чат + чат его класса."""
-    class_name = (student.get("class_name") or "").strip()
-
+    """Группы ученика. Сейчас есть только общий чат — без чатов классов."""
     _ensure_group(GENERAL_GROUP, GENERAL_NAME, "general")
-    _ensure_group(
-        _class_group_id(class_name),
-        _group_title(class_name),
-        "class",
-        class_name,
-    )
-
-    wanted = {GENERAL_GROUP, _class_group_id(class_name)}
 
     return [
         row
         for row in _rows("chat_groups", {"select": "*", "limit": "100"})
-        if str(row.get("id")) in wanted
+        if str(row.get("id")) == GENERAL_GROUP
     ]
 
 
