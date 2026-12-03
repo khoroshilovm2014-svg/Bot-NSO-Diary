@@ -1590,9 +1590,38 @@ def ingest_bookmarklet(body: BookmarkIn, store=Depends(get_store)) -> BookmarkOu
     marks_saved = 0
 
     if page_counts:
-        # Полная история: заменяем целиком.
+        # НЕ стираем старое: закладка может прислать только текущую неделю.
+        # Старые оценки сохраняем, новые — перезаписывают счётчик.
+        fused_counts: Counter = Counter()
+
+        try:
+            for row in store.list_marks(student["id"]) or []:
+                key = mark_key(
+                    row.get("subject") or "",
+                    row.get("mark") or "",
+                    row.get("mark_date") or "",
+                )
+
+                if key is None:
+                    continue
+
+                fused_counts[key] += 1
+                page_labels.setdefault(
+                    key,
+                    (
+                        (row.get("subject") or "").strip(),
+                        (row.get("mark") or "").strip(),
+                    ),
+                )
+        except Exception:  # noqa: BLE001
+            pass
+
+        # Свежие данные важнее: их счётчики перекрывают старые.
+        for key, count in page_counts.items():
+            fused_counts[key] = count
+
         store.clear_marks(student["id"])
-        marks_saved = store.insert_marks(student["id"], build_rows(page_counts))
+        marks_saved = store.insert_marks(student["id"], build_rows(fused_counts))
 
     elif diary_counts:
         # Только неделя: дополняем, не стирая остальное.
