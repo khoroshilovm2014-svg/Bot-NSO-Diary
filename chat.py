@@ -1,14 +1,18 @@
-"""Чаты между учениками: поиск людей, переписка, «в сети».
+"""Чаты: личные переписки, группы (чат класса, общий чат), «в сети».
 
-Модель данных (см. sql/12_chat.sql):
-    students.last_seen      — когда был на сайте (статус «в сети»)
-    chat_messages           — сообщения один-на-один
+Модель данных (см. sql/12_chat.sql и sql/15_group_chat.sql):
+    students.last_seen        — когда был на сайте (статус «в сети»)
+    chat_messages             — личные сообщения один-на-один
+    chat_groups               — группы: чат класса и общий чат
+    chat_group_messages       — сообщения в группах
+    chat_group_reads          — докуда дочитал каждый ученик
 
 Работает и с Supabase, и без него (в памяти процесса).
 """
 
 from __future__ import annotations
 
+import hashlib
 import uuid
 from datetime import datetime, timedelta, timezone
 
@@ -32,17 +36,25 @@ MAX_SEARCH = 30
 
 
 class MessageIn(BaseModel):
-    """Сообщение: текст, голосовое — или и то и другое."""
+    """Личное сообщение."""
 
     to: str = Field(min_length=1, max_length=64)
-    text: str = Field(default="", max_length=MAX_MESSAGE)
-    audio: str = Field(default="", max_length=12_000_000)
-    audio_mime: str = Field(default="", max_length=80)
-    audio_duration: int = Field(default=0, ge=0, le=600)
+    text: str = Field(min_length=1, max_length=MAX_MESSAGE)
 
 
 class ReadIn(BaseModel):
     of: str = Field(min_length=1, max_length=64)
+
+
+class GroupMessageIn(BaseModel):
+    """Сообщение в группу."""
+
+    group: str = Field(min_length=1, max_length=64)
+    text: str = Field(min_length=1, max_length=MAX_MESSAGE)
+
+
+class GroupReadIn(BaseModel):
+    group: str = Field(min_length=1, max_length=64)
 
 
 # --------------------------------------------------------------------------
@@ -163,6 +175,40 @@ def _insert(table: str, body: dict) -> dict:
     return body
 
 
+def _upsert(table: str, body: dict) -> dict:
+    """Вставляет или обновляет строку по первичному ключу."""
+    if not _has_supabase():
+        key = body.get("id") or (
+            str(body.get("group_id")) + "|" + str(body.get("student_id"))
+        )
+
+        for row in _MEMORY.setdefault(table, []):
+            existing = row.get("id") or (
+                str(row.get("group_id")) + "|" + str(row.get("student_id"))
+            )
+            if existing == key:
+                row.update(body)
+                return body
+
+        _MEMORY[table].append(dict(body))
+        return body
+
+    try:
+        _store()._request(
+            "POST",
+            table,
+            body=body,
+            prefer="return=minimal,resolution=merge-duplicates",
+        )
+    except RuntimeError as error:
+        raise HTTPException(
+            status_code=503,
+            detail="Таблица групп недоступна — выполните sql/15_group_chat.sql",
+        ) from error
+
+    return body
+
+
 def _patch(table: str, params: dict, body: dict) -> None:
     if not _has_supabase():
         for row in _MEMORY.get(table, []):
@@ -247,6 +293,117 @@ def touch(student_id: str) -> None:
 # --------------------------------------------------------------------------
 # Эндпоинты
 # --------------------------------------------------------------------------
+
+
+# --------------------------------------------------------------------------
+# Группы: чат класса и общий чат
+# --------------------------------------------------------------------------
+
+GENERAL_GROUP = "all"
+GENERAL_NAME = "Все ученики"
+
+
+def _class_group_id(class_name: str) -> str:
+    """Стабильный id чата класса: «9 «А»» → «class-<хеш>»."""
+    digest = hashlib.md5(
+        (class_name or "").strip().lower().encode("utf-8")
+    ).hexdigest()[:12]
+    return "class-" + digest
+
+
+def _group_title(class_name: str) -> str:
+    clean = (class_name or "").strip()
+    return "Класс " + clean if clean else "Мой класс"
+
+
+def _ensure_group(group_id: str, name: str, kind: str,
+                  class_name: str = "") -> None:
+    """Создаёт группу, если её ещё нет."""
+    found = _rows("chat_groups", {"id": f"eq.{group_id}", "limit": "1"})
+
+    if found:
+        return
+
+    try:
+        _insert(
+            "chat_groups",
+            {
+                "id": group_id,
+                "name": name,
+                "kind": kind,
+                "class_name": class_name,
+                "created_at": _now(),
+            },
+        )
+    except HTTPException:
+        # Уже создал кто-то другой — это нормально.
+        pass
+
+
+def _my_groups(student: dict) -> list[dict]:
+    """Группы, доступные ученику: общий чат + чат его класса."""
+    class_name = (student.get("class_name") or "").strip()
+
+    _ensure_group(GENERAL_GROUP, GENERAL_NAME, "general")
+    _ensure_group(
+        _class_group_id(class_name),
+        _group_title(class_name),
+        "class",
+        class_name,
+    )
+
+    wanted = {GENERAL_GROUP, _class_group_id(class_name)}
+
+    return [
+        row
+        for row in _rows("chat_groups", {"select": "*", "limit": "100"})
+        if str(row.get("id")) in wanted
+    ]
+
+
+def _allowed_group(group_id: str, student: dict) -> dict:
+    """Проверяет, что ученик состоит в группе, и отдаёт её."""
+    for row in _my_groups(student):
+        if str(row.get("id")) == group_id:
+            return row
+
+    raise HTTPException(status_code=404, detail="Группа не найдена")
+
+
+def _class_members(class_name: str) -> int:
+    if not (class_name or "").strip():
+        return 0
+
+    return sum(
+        1
+        for row in _students()
+        if (row.get("class_name") or "").strip() == class_name.strip()
+    )
+
+
+def _last_read(group_id: str, student_id: str) -> str:
+    """Докуда ученик дочитал группу."""
+    rows = _rows(
+        "chat_group_reads",
+        {"group_id": f"eq.{group_id}", "student_id": f"eq.{student_id}",
+         "limit": "1"},
+    )
+
+    return str(rows[0].get("last_read_at")) if rows else ""
+
+
+def _set_last_read(group_id: str, student_id: str) -> None:
+    try:
+        _upsert(
+            "chat_group_reads",
+            {
+                "group_id": group_id,
+                "student_id": student_id,
+                "last_read_at": _now(),
+            },
+        )
+    except HTTPException:
+        pass
 
 
 @router.post("/chat/ping")
@@ -339,10 +496,7 @@ def threads(student: dict = Depends(_current)) -> dict:
         items.append(
             {
                 **_person(person),
-                "last_text": (
-                    (last.get("text") or "").strip()
-                    or ("Голосовое сообщение" if last.get("audio") else "")
-                ),
+                "last_text": (last.get("text") or "").strip(),
                 "last_time": _iso(last.get("created_at")),
                 "last_from_me": str(last.get("sender_id")) == me,
                 "unread": info["unread"],
@@ -391,9 +545,6 @@ def conversation(
                 "id": row.get("id"),
                 "from_me": sender == me,
                 "text": row.get("text") or "",
-                "audio": row.get("audio") or "",
-                "audio_mime": row.get("audio_mime") or "",
-                "audio_duration": row.get("audio_duration") or 0,
                 "time": _iso(row.get("created_at")),
                 "read": bool(row.get("read_at")),
             }
@@ -407,12 +558,11 @@ def send(
     body: MessageIn,
     student: dict = Depends(_current),
 ) -> dict:
-    """Отправляет сообщение: текст или голосовое."""
+    """Отправляет личное сообщение."""
     me = student["id"]
     text = body.text.strip()
-    audio = (body.audio or "").strip()
 
-    if not text and not audio:
+    if not text:
         raise HTTPException(status_code=422, detail="Пустое сообщение")
 
     if body.to == me:
@@ -428,9 +578,6 @@ def send(
         "sender_id": me,
         "receiver_id": body.to,
         "text": text,
-        "audio": audio,
-        "audio_mime": (body.audio_mime or "audio/webm") if audio else "",
-        "audio_duration": body.audio_duration if audio else 0,
         "read_at": None,
         "created_at": _now(),
     }
@@ -459,6 +606,184 @@ def mark_read(
     return {"ok": True}
 
 
+# --------------------------------------------------------------------------
+# Групповые чаты
+# --------------------------------------------------------------------------
+
+
+@router.get("/chat/groups")
+def group_chats(student: dict = Depends(_current)) -> dict:
+    """Группы ученика с последним сообщением и непрочитанными."""
+    me = student["id"]
+
+    rows = _rows(
+        "chat_group_messages",
+        {"select": "*", "order": "created_at.desc", "limit": "1000"},
+    )
+
+    names = {row.get("id"): row.get("full_name") or "" for row in _students()}
+
+    by_group: dict[str, dict] = {}
+
+    for row in rows:
+        gid = str(row.get("group_id") or "")
+
+        info = by_group.setdefault(gid, {"last": None, "unread": 0})
+
+        if info["last"] is None:
+            info["last"] = row
+
+    items = []
+
+    for group in _my_groups(student):
+        gid = str(group.get("id"))
+        info = by_group.get(gid) or {"last": None, "unread": 0}
+        last = info["last"] or {}
+
+        read_at = _last_read(gid, me)
+
+        unread = 0
+
+        for row in rows:
+            if str(row.get("group_id")) != gid:
+                continue
+
+            if str(row.get("sender_id")) == me:
+                continue
+
+            created = str(row.get("created_at") or "")
+
+            if not read_at or created > read_at:
+                unread += 1
+
+        kind = str(group.get("kind") or "class")
+        class_name = str(group.get("class_name") or "")
+
+        items.append(
+            {
+                "id": gid,
+                "name": group.get("name") or "Группа",
+                "kind": kind,
+                "class_name": class_name,
+                "is_group": True,
+                "members": (
+                    _class_members(class_name) if kind == "class"
+                    else len(_students())
+                ),
+                "last_text": (last.get("text") or "").strip(),
+                "last_time": _iso(last.get("created_at")),
+                "last_from": (
+                    "Вы" if str(last.get("sender_id")) == me
+                    else names.get(str(last.get("sender_id")), "")
+                ),
+                "unread": unread,
+            }
+        )
+
+    # Общий чат — первым, потом чат класса.
+    items.sort(key=lambda i: (i["kind"] != "general", i["name"]))
+
+    return {"items": items, "unread": sum(i["unread"] for i in items)}
+
+
+@router.get("/chat/group/{group_id}")
+def group_messages(
+    group_id: str,
+    student: dict = Depends(_current),
+) -> dict:
+    """Сообщения группы."""
+    me = student["id"]
+
+    group = _allowed_group(group_id, student)
+
+    touch(me)
+
+    names = {row.get("id"): row.get("full_name") or "" for row in _students()}
+
+    rows = _rows(
+        "chat_group_messages",
+        {"select": "*", "order": "created_at.asc", "limit": "500"},
+    )
+
+    items = []
+
+    for row in rows:
+        if str(row.get("group_id")) != str(group.get("id")):
+            continue
+
+        sender = str(row.get("sender_id") or "")
+
+        items.append(
+            {
+                "id": row.get("id"),
+                "from_me": sender == me,
+                "name": names.get(sender, "Ученик"),
+                "text": row.get("text") or "",
+                "time": _iso(row.get("created_at")),
+            }
+        )
+
+    kind = str(group.get("kind") or "class")
+    class_name = str(group.get("class_name") or "")
+
+    return {
+        "group": {
+            "id": group.get("id"),
+            "name": group.get("name") or "Группа",
+            "kind": kind,
+            "class_name": class_name,
+            "members": (
+                _class_members(class_name) if kind == "class"
+                else len(_students())
+            ),
+        },
+        "items": items,
+    }
+
+
+@router.post("/chat/group/send")
+def group_send(
+    body: GroupMessageIn,
+    student: dict = Depends(_current),
+) -> dict:
+    """Отправляет сообщение в группу."""
+    me = student["id"]
+    text = body.text.strip()
+
+    if not text:
+        raise HTTPException(status_code=422, detail="Пустое сообщение")
+
+    group = _allowed_group(body.group, student)
+
+    message = {
+        "id": str(uuid.uuid4()),
+        "group_id": str(group.get("id")),
+        "sender_id": me,
+        "text": text,
+        "created_at": _now(),
+    }
+
+    _insert("chat_group_messages", message)
+
+    _set_last_read(str(group.get("id")), me)
+    touch(me)
+
+    return {"ok": True, "id": message["id"]}
+
+
+@router.post("/chat/group/read")
+def group_read(
+    body: GroupReadIn,
+    student: dict = Depends(_current),
+) -> dict:
+    """Отмечает группу прочитанной."""
+    group = _allowed_group(body.group, student)
+
+    _set_last_read(str(group.get("id")), student["id"])
+
+    return {"ok": True}
+
+
 @router.get("/chat/unread")
 def unread(student: dict = Depends(_current)) -> dict:
     """Сколько непрочитанных — для значка в меню."""
@@ -469,4 +794,27 @@ def unread(student: dict = Depends(_current)) -> dict:
         {"select": "*", "receiver_id": f"eq.{me}", "limit": "1000"},
     )
 
-    return {"count": sum(1 for row in rows if not row.get("read_at"))}
+    personal = sum(1 for row in rows if not row.get("read_at"))
+
+    group_rows = _rows(
+        "chat_group_messages",
+        {"select": "*", "limit": "1000"},
+    )
+
+    groups = 0
+
+    for group in _my_groups(student):
+        gid = str(group.get("id"))
+        read_at = _last_read(gid, me)
+
+        for row in group_rows:
+            if str(row.get("group_id")) != gid:
+                continue
+
+            if str(row.get("sender_id")) == me:
+                continue
+
+            if not read_at or str(row.get("created_at") or "") > read_at:
+                groups += 1
+
+    return {"count": personal + groups}

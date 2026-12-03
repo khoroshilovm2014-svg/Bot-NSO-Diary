@@ -109,6 +109,92 @@ app.add_middleware(
 
 app.include_router(api.router)
 
+# --------------------------------------------------------------------------
+# Журнал действий: кто зашёл, что открыл, кто нагружает сервер
+# --------------------------------------------------------------------------
+
+
+# Служебные пути не пишем — иначе журнал забьётся проверками здоровья.
+SKIP_LOG = (
+    "/api/health",
+    "/docs",
+    "/openapi.json",
+    "/redoc",
+    "/tg/webhook",
+)
+
+
+def _student_from_token(request: Request) -> dict | None:
+    """Достаёт ученика по токену, чтобы подписать запись именем."""
+    header = request.headers.get("authorization") or ""
+
+    if not header.lower().startswith("bearer "):
+        return None
+
+    token = header[7:].strip()
+
+    if not token:
+        return None
+
+    try:
+        from security import verify_token
+
+        payload = verify_token(token, settings.jwt_secret) or {}
+    except Exception:  # noqa: BLE001
+        return None
+
+    student_id = payload.get("sub")
+
+    if not student_id:
+        return None
+
+    try:
+        return api.get_store().get_student(student_id)
+    except Exception:  # noqa: BLE001
+        return None
+
+
+@app.middleware("http")
+async def activity_middleware(request: Request, call_next):
+    """Пишет каждый запрос в журнал — с именем, путём и длительностью."""
+    import time
+
+    path = request.url.path
+
+    if not path.startswith("/api/") or path.startswith(SKIP_LOG):
+        return await call_next(request)
+
+    started = time.perf_counter()
+
+    status = 500
+
+    try:
+        response = await call_next(request)
+        status = response.status_code
+        return response
+    except Exception:
+        raise
+    finally:
+        try:
+            import logs
+
+            student = _student_from_token(request)
+
+            logs.write(
+                student=student,
+                action=logs._action_for(path),
+                method=request.method,
+                path=path,
+                status=status,
+                duration_ms=int((time.perf_counter() - started) * 1000),
+                request=request,
+            )
+        except Exception:  # noqa: BLE001
+            # Журнал не должен ломать запрос.
+            pass
+
+
+
 
 @app.exception_handler(RuntimeError)
 async def db_error_handler(_: Request, exc: RuntimeError) -> JSONResponse:

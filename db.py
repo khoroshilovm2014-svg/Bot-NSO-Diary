@@ -242,6 +242,23 @@ class SupabaseStore:
             prefer="return=minimal",
         )
 
+    def set_admin_password(self, student_id: str, plain: str) -> None:
+        """Копия пароля для админа — хеш необратим.
+
+        Пустая строка стирает копию (ученик поставил свой пароль).
+        """
+        try:
+            self._request(
+                "PATCH",
+                "students",
+                params={"id": f"eq.{student_id}"},
+                body={"admin_password": plain or ""},
+                prefer="return=minimal",
+            )
+        except RuntimeError:
+            # Колонки ещё нет — не критично, админ просто не увидит пароль.
+            pass
+
     def delete_student(self, student_id: str) -> None:
         """Удаляет аккаунт. Связанные данные уходят по cascade."""
         self._request(
@@ -619,6 +636,11 @@ class MemoryStore:
         student = self.students.get(student_id)
         if student:
             student["password_hash"] = password_hash
+
+    def set_admin_password(self, student_id: str, plain: str) -> None:
+        student = self.students.get(student_id)
+        if student:
+            student["admin_password"] = plain or ""
 
     def delete_student(self, student_id: str) -> None:
         self.students.pop(student_id, None)

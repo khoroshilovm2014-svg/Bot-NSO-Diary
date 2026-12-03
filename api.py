@@ -58,6 +58,12 @@ class DeviceIn(BaseModel):
     device_id: str = Field(min_length=8, max_length=80)
 
 
+class AdminPasswordIn(BaseModel):
+    """Сброс пароля админом. Пусто — сгенерировать надёжный."""
+
+    password: str = Field(default="", max_length=64)
+
+
 class PasswordIn(BaseModel):
     """Новый пароль. Старый нужен, если пароль уже был задан."""
 
@@ -558,6 +564,8 @@ class ProfileOut(BaseModel):
     marks: int = 0
     average: float | None = None
     has_password: bool = False
+    # Пароль, который задал админ. Пусто, если ученик поставил свой.
+    admin_password: str = ""
 
 
 def _profile_payload(student: dict, store) -> ProfileOut:
@@ -590,6 +598,7 @@ def _profile_payload(student: dict, store) -> ProfileOut:
         marks=len(numbers),
         average=average,
         has_password=bool(student.get("password_hash")),
+        admin_password=student.get("admin_password") or "",
     )
 
 
@@ -710,6 +719,132 @@ def admin_user_profile(
     return _profile_payload(student, store)
 
 
+# --------------------------------------------------------------------------
+# Админ: пароль ученика
+# --------------------------------------------------------------------------
+
+
+def _make_password() -> str:
+    """Понятный глазу пароль: ytrk-4f7-qpx."""
+    import secrets
+
+    alphabet = "abcdefghjkmnpqrstuvwxyz23456789"
+    groups = [
+        "".join(secrets.choice(alphabet) for _ in range(4))
+        for _ in range(2)
+    ]
+    return "-".join(groups)
+
+
+@router.get("/admin/user/{student_id}/password")
+def admin_see_password(
+    student_id: str,
+    _: dict = Depends(_admin_guard_dep()),
+    store=Depends(get_store),
+) -> dict:
+    """Показывает пароль ученика, если его задал админ.
+
+    Свой пароль ученика восстановить нельзя — хранится необратимый хеш.
+    В этом случае возвращаем can_see=false и предлагаем сбросить.
+    """
+    student = store.get_student(student_id)
+
+    if not student:
+        raise HTTPException(status_code=404, detail="Ученик не найден")
+
+    plain = student.get("admin_password") or ""
+
+    if plain:
+        return {
+            "can_see": True,
+            "password": plain,
+            "reason": "",
+            "login": student.get("login") or "",
+        }
+
+    if student.get("password_hash"):
+        return {
+            "can_see": False,
+            "password": "",
+            "reason": "Ученик поставил свой пароль — он зашифрован и увидеть его нельзя",
+            "login": student.get("login") or "",
+        }
+
+    return {
+        "can_see": False,
+        "password": "",
+        "reason": "Пароль ещё не задан",
+        "login": student.get("login") or "",
+    }
+
+
+@router.post("/admin/user/{student_id}/password")
+def admin_set_password(
+    student_id: str,
+    body: AdminPasswordIn | None = None,
+    _: dict = Depends(_admin_guard_dep()),
+    store=Depends(get_store),
+) -> dict:
+    """Ставит ученику новый пароль и показывает его админу."""
+    student = store.get_student(student_id)
+
+    if not student:
+        raise HTTPException(status_code=404, detail="Ученик не найден")
+
+    password = (body.password if body else "") or ""
+    password = password.strip()
+
+    if not password:
+        password = _make_password()
+
+    if len(password) < 6:
+        raise HTTPException(
+            status_code=422, detail="Пароль должен быть не короче 6 символов"
+        )
+
+    setter = getattr(store, "set_password", None)
+
+    if not setter:
+        raise HTTPException(status_code=503, detail="Хранилище недоступно")
+
+    setter(student_id, hash_password(password))
+
+    # Копию для админа кладём рядом — сам хеш необратим.
+    save_plain = getattr(store, "set_admin_password", None)
+
+    if save_plain:
+        save_plain(student_id, password)
+
+    return {
+        "ok": True,
+        "password": password,
+        "login": student.get("login") or "",
+    }
+
+
+@router.post("/admin/user/{student_id}/link")
+def admin_user_link(
+    student_id: str,
+    _: dict = Depends(_admin_guard_dep()),
+    store=Depends(get_store),
+) -> dict:
+    """Одноразовая ссылка для входа без пароля — на 15 минут."""
+    student = store.get_student(student_id)
+
+    if not student:
+        raise HTTPException(status_code=404, detail="Ученик не найден")
+
+    request = store.create_auth_request(student["id"], "link", 15 * 60)
+
+    link = _settings.site_origin.rstrip("/") + "/login.html?one=" + request["id"]
+
+    return {
+        "ok": True,
+        "link": link,
+        "expires_minutes": 15,
+    }
+
+
 @router.post("/profile/password")
 def set_my_password(
     body: PasswordIn,
@@ -729,6 +864,12 @@ def set_my_password(
         raise HTTPException(status_code=503, detail="Смена пароля недоступна")
 
     setter(student["id"], hash_password(body.password))
+
+    # Ученик поставил свой пароль — копия для админа больше не нужна.
+    drop_copy = getattr(store, "set_admin_password", None)
+
+    if callable(drop_copy):
+        drop_copy(student["id"], "")
 
     return {"ok": True, "login": student.get("login") or ""}
 
@@ -1664,4 +1805,11 @@ try:
 
     router.include_router(push_router)
 except Exception:  # noqa: BLE001 — push не критичен для входа
+    pass
+
+try:
+    from logs import router as logs_router
+
+    router.include_router(logs_router)
+except Exception:  # noqa: BLE001 — журнал не критичен
     pass
