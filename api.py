@@ -1347,6 +1347,37 @@ def ingest_bookmarklet(body: BookmarkIn, store=Depends(get_store)) -> BookmarkOu
 
     from parse_dates import normalize_mark_date
 
+    def split_marks(mark: str) -> list[str]:
+        """«4/5» — это ДВЕ оценки: 4 и 5. Так же «4.5» и «4,5».
+
+        Дневник иногда ставит двойную оценку одной записью. Считаем её
+        двумя — иначе она теряется при подсчёте среднего.
+        """
+        text = (mark or "").strip()
+
+        if not text:
+            return []
+
+        parts = text.split("/")
+
+        if len(parts) == 2:
+            left = parts[0].strip()
+            right = parts[1].strip()
+
+            if left in {"1", "2", "3", "4", "5"} and right in {"1", "2", "3", "4", "5"}:
+                return [left, right]
+
+        dotted = text.replace(",", ".").replace(" ", "")
+
+        if len(dotted) == 3 and dotted[1] == ".":
+            left = dotted[0]
+            right = dotted[2]
+
+            if left in {"1", "2", "3", "4", "5"} and right in {"1", "2", "3", "4", "5"}:
+                return [left, right]
+
+        return [text]
+
     def mark_key(subject: str, mark: str, date_text: str) -> tuple[str, str, str] | None:
         """Ключ оценки. None, если данных не хватает."""
         subject = (subject or "").strip()
@@ -1363,14 +1394,15 @@ def ingest_bookmarklet(body: BookmarkIn, store=Depends(get_store)) -> BookmarkOu
     page_labels: dict[tuple[str, str, str], tuple[str, str]] = {}
 
     for item in body.grades:
-        key = mark_key(item.subject, item.mark, item.mark_date)
-        if key is None:
-            continue
+        for piece in split_marks(item.mark):
+            key = mark_key(item.subject, piece, item.mark_date)
+            if key is None:
+                continue
 
-        page_counts[key] += 1
-        page_labels.setdefault(
-            key, ((item.subject or "").strip(), (item.mark or "").strip())
-        )
+            page_counts[key] += 1
+            page_labels.setdefault(
+                key, ((item.subject or "").strip(), piece)
+            )
 
     # --- недельный дневник ---
     diary_counts: Counter = Counter()
@@ -1380,14 +1412,15 @@ def ingest_bookmarklet(body: BookmarkIn, store=Depends(get_store)) -> BookmarkOu
 
         for lesson in day.lessons:
             for mark in lesson.marks or []:
-                key = mark_key(lesson.subject, mark, day_date)
-                if key is None:
-                    continue
+                for piece in split_marks(mark):
+                    key = mark_key(lesson.subject, piece, day_date)
+                    if key is None:
+                        continue
 
-                diary_counts[key] += 1
-                page_labels.setdefault(
-                    key, ((lesson.subject or "").strip(), (mark or "").strip())
-                )
+                    diary_counts[key] += 1
+                    page_labels.setdefault(
+                        key, ((lesson.subject or "").strip(), piece)
+                    )
 
     def build_rows(counts: Counter) -> list[dict]:
         """Разворачивает счётчики обратно в строки оценок."""

@@ -36,7 +36,7 @@ class MessageIn(BaseModel):
 
     to: str = Field(min_length=1, max_length=64)
     text: str = Field(default="", max_length=MAX_MESSAGE)
-    audio: str = Field(default="", max_length=4_000_000)
+    audio: str = Field(default="", max_length=12_000_000)
     audio_mime: str = Field(default="", max_length=80)
     audio_duration: int = Field(default=0, ge=0, le=600)
 

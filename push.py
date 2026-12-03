@@ -26,7 +26,10 @@ router = APIRouter(tags=["push"])
 # Значения ниже — рабочие, но лучше заменить на собственные.
 # --------------------------------------------------------------------------
 
-VAPID_SUBJECT = "mailto:admin@nso-diary.local"
+# ВАЖНО: sub должен быть реальным mailto: или https:-адресом.
+# Apple (web.push.apple.com) отвечает 403 BadJwtToken на домены вроде
+# «*.local» — такие адреса не существуют, и push молча не доходит.
+VAPID_SUBJECT = "https://diary-nso.vercel.app"
 
 VAPID_PUBLIC_KEY = (
     "BDlREt3L7Eh2iWUezLzV22hu4xw3dPFYrdsfzFTgVCTXKrxs3ygGi1YWtD6jvjZiHo"
