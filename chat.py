@@ -616,6 +616,7 @@ def conversation(
 
     lookup = {row.get("id"): row for row in _students()}
     person = lookup.get(person_id)
+    me_row = lookup.get(me) or {}
 
     if not person:
         raise HTTPException(status_code=404, detail="Ученик не найден")
@@ -641,9 +642,18 @@ def conversation(
                 "id": row.get("id"),
                 "from_me": sender == me,
                 "sender_id": sender,
-                "name": (person.get("full_name") or ""),
-                "avatar_url": person.get("avatar_url") or "",
-                "avatar_color": person.get("avatar_color") or "blue",
+                "name": (
+                    (me_row.get("full_name") if sender == me
+                     else person.get("full_name")) or ""
+                ),
+                "avatar_url": (
+                    (me_row.get("avatar_url") if sender == me
+                     else person.get("avatar_url")) or ""
+                ),
+                "avatar_color": (
+                    (me_row.get("avatar_color") if sender == me
+                     else person.get("avatar_color")) or "blue"
+                ),
                 "is_owner": _is_owner(sender),
                 "text": row.get("text") or "",
                 "time": _iso(row.get("created_at")),

@@ -159,6 +159,8 @@ def public_student(row: dict | None) -> dict:
         "name": row.get("full_name") or "",
         "class_name": row.get("class_name") or "",
         "login": row.get("login") or "",
+        "avatar_url": row.get("avatar_url") or "",
+        "avatar_color": row.get("avatar_color") or "blue",
     }
 
 
