@@ -92,7 +92,9 @@ app = FastAPI(
     title="NSO Diary API",
     description="Вход через логин/пароль или Госуслуги + подтверждение в Telegram.",
     version="1.0.0",
-    docs_url="/docs",
+    docs_url=("/docs" if __import__("os").environ.get("DEBUG") == "1" else None),
+    openapi_url=("/openapi.json"
+                 if __import__("os").environ.get("DEBUG") == "1" else None),
     redoc_url=None,
     lifespan=lifespan,
 )
@@ -152,6 +154,50 @@ def _student_from_token(request: Request) -> dict | None:
         return api.get_store().get_student(student_id)
     except Exception:  # noqa: BLE001
         return None
+
+
+@app.middleware("http")
+async def hardening_middleware(request: Request, call_next):
+    """Заголовки безопасности, лимиты запросов и скрытие служебных файлов."""
+    import hardening
+    from fastapi.responses import JSONResponse
+
+    path = request.url.path
+
+    # Служебные файлы наружу не отдаём вообще.
+    if hardening.blocked_path(path):
+        return JSONResponse(status_code=404, content={"detail": "Не найдено"})
+
+    ip = hardening.client_ip(request)
+    limited, wait = hardening.rate_limited(path, ip)
+
+    if limited:
+        return JSONResponse(
+            status_code=429,
+            content={"detail": "Слишком много попыток. Подождите немного."},
+            headers={"Retry-After": str(wait)},
+        )
+
+    # Сессия в cookie → проверяем, что изменяющий запрос пришёл со своего сайта.
+    if not hardening.origin_ok(
+        request,
+        set(settings.cors_origins or []),
+        settings.site_origin,
+    ):
+        return JSONResponse(
+            status_code=403,
+            content={"detail": "Запрос с чужого сайта отклонён"},
+        )
+
+    response = await call_next(request)
+
+    for name, value in hardening.SECURITY_HEADERS.items():
+        response.headers.setdefault(name, value)
+
+    if request.url.scheme == "https" or request.headers.get("x-forwarded-proto") == "https":
+        response.headers.setdefault("Strict-Transport-Security", hardening.HSTS)
+
+    return response
 
 
 @app.middleware("http")

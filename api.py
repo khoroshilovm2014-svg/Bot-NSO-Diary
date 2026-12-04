@@ -11,7 +11,7 @@ from __future__ import annotations
 
 from datetime import timedelta
 
-from fastapi import APIRouter, Depends, Header, HTTPException, Query
+from fastapi import APIRouter, Depends, Header, HTTPException, Query, Request, Response
 
 from pydantic import BaseModel, Field
 
@@ -202,10 +202,41 @@ def student_flags(student_id: str) -> dict:
         return {}
 
 
-def current_student(authorization: str | None = Header(default=None)) -> dict:
-    if not authorization or not authorization.lower().startswith("bearer "):
+def _with_cookie(response, token: str, ttl: int):
+    """Кладём сессию в httpOnly-cookie, чтобы JS её не видел."""
+    try:
+        import hardening
+
+        if response is not None:
+            hardening.set_session_cookie(response, token, ttl)
+    except Exception:  # noqa: BLE001
+        pass
+
+    return token
+
+
+def current_student(
+    authorization: str | None = Header(default=None),
+    request: Request = None,  # noqa: B008
+) -> dict:
+    """Сессия: сначала заголовок Authorization, затем httpOnly-cookie."""
+    raw: str | None = None
+
+    if authorization and authorization.lower().startswith("bearer "):
+        raw = authorization.split(" ", 1)[1].strip()
+
+    if not raw:
+        try:
+            import hardening
+
+            raw = request.cookies.get(hardening.COOKIE_NAME) if request else None
+        except Exception:  # noqa: BLE001
+            raw = None
+
+    if not raw:
         raise HTTPException(status_code=401, detail="Нужна авторизация")
-    payload = verify_token(authorization.split(" ", 1)[1].strip(), _settings.jwt_secret)
+
+    payload = verify_token(raw, _settings.jwt_secret)
     if not payload:
         raise HTTPException(status_code=401, detail="Сессия истекла")
 
@@ -277,7 +308,9 @@ class DirectOut(BaseModel):
 
 
 @router.post("/auth/direct", response_model=DirectOut)
-def auth_direct(body: LoginIn, store=Depends(get_store)) -> DirectOut:
+def auth_direct(
+    body: LoginIn, response: Response = None, store=Depends(get_store)
+) -> DirectOut:
     """Вход по логину и паролю — сразу сессия, без кода в Telegram.
 
     Раньше после пароля нужно было открыть бота и ввести 6-значный код.
@@ -309,6 +342,7 @@ def auth_direct(body: LoginIn, store=Depends(get_store)) -> DirectOut:
         ttl,
     )
 
+    _with_cookie(response, token, ttl)
     return DirectOut(
         token=token,
         expires_in=ttl,
@@ -329,6 +363,7 @@ def _device_token(student: dict) -> DirectOut:
         ttl,
     )
 
+    _with_cookie(response, token, ttl)
     return DirectOut(
         token=token,
         expires_in=ttl,
@@ -341,7 +376,9 @@ def _device_token(student: dict) -> DirectOut:
 
 
 @router.post("/auth/register", response_model=DirectOut)
-def register(body: RegisterIn, store=Depends(get_store)) -> DirectOut:
+def register(
+    body: RegisterIn, response: Response = None, store=Depends(get_store)
+) -> DirectOut:
     """Одноразовая регистрация: аккаунт создаётся один раз на устройство.
 
     Никаких Госуслуг и кодов — пользователь вводит имя и класс,
@@ -398,7 +435,9 @@ def register(body: RegisterIn, store=Depends(get_store)) -> DirectOut:
 
 
 @router.post("/auth/device", response_model=DirectOut)
-def auth_by_device(body: DeviceIn, store=Depends(get_store)) -> DirectOut:
+def auth_by_device(
+    body: DeviceIn, response: Response = None, store=Depends(get_store)
+) -> DirectOut:
     """Авто-вход: устройство уже зарегистрировано — отдаём сессию."""
     finder = getattr(store, "find_student_by_device", None)
 
@@ -700,6 +739,7 @@ def admin_login_as_user(
         ttl,
     )
 
+    _with_cookie(response, token, ttl)
     return DirectOut(
         token=token,
         expires_in=ttl,
@@ -915,7 +955,9 @@ def make_one_time_link(
 
 
 @router.post("/auth/token", response_model=DirectOut)
-def auth_by_one_time(body: OneTimeIn, store=Depends(get_store)) -> DirectOut:
+def auth_by_one_time(
+    body: OneTimeIn, response: Response = None, store=Depends(get_store)
+) -> DirectOut:
     """Меняет одноразовую ссылку на обычную сессию."""
     payload = verify_token(body.token.strip(), _settings.jwt_secret)
 

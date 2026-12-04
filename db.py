@@ -46,6 +46,22 @@ def is_expired(value: str | None) -> bool:
 # --------------------------------------------------------------------------
 
 
+# Логин: буквы, цифры, точка, дефис, подчёркивание, собака.
+# Всё остальное (кавычки, скобки, «or») отсекаем ДО обращения к базе —
+# иначе спецсимволы ломают фильтр PostgREST и он отвечает ошибкой.
+LOGIN_RE = __import__("re").compile(r"^[A-Za-z0-9_.@-]{1,64}$")
+
+
+def safe_login(value: str) -> str | None:
+    """Возвращает логин, если он безопасен. Иначе None."""
+    text = (value or "").strip()
+
+    if not LOGIN_RE.match(text):
+        return None
+
+    return text
+
+
 class SupabaseStore:
     """Работа с таблицами через REST API Supabase (service_role)."""
 
@@ -94,6 +110,11 @@ class SupabaseStore:
     # -- студенты ----------------------------------------------------------
 
     def find_student_by_login(self, login: str) -> dict | None:
+        login = safe_login(login)
+
+        if not login:
+            return None
+
         return self._select_one("students", login=login.lower())
 
     def find_student_by_esia(self, esia_id: str) -> dict | None:

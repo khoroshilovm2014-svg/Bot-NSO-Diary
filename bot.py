@@ -69,42 +69,26 @@ def webapp_keyboard(
     return InlineKeyboardMarkup(inline_keyboard=rows)
 
 
-def app_keyboard(settings: Settings) -> InlineKeyboardMarkup:
-    """Всё приложение внутри бота: дневник, оценки, чаты, профиль."""
-    site = settings.site_origin.rstrip("/")
-
+def start_keyboard(settings: Settings) -> InlineKeyboardMarkup:
+    """Ровно две кнопки: получить код и поддержка."""
     rows = [
         [
-            InlineKeyboardButton(text="📘 Дневник", url=site + "/diary.html"),
-            InlineKeyboardButton(text="📊 Оценки", url=site + "/marks.html"),
-        ],
-        [
-            InlineKeyboardButton(text="💬 Чаты", url=site + "/chat.html"),
-            InlineKeyboardButton(text="👤 Профиль", url=site + "/profile.html"),
-        ],
-        [
-            InlineKeyboardButton(text="🔄 Обновить дневник", url=site + "/sync.html"),
-            InlineKeyboardButton(text="🛠 Помощь", url=site + "/support.html"),
-        ],
-        [
-            InlineKeyboardButton(text="👥 Команда", url=site + "/team.html"),
-            InlineKeyboardButton(text="🚀 Вступить", url=site + "/team-apply.html"),
-        ],
-        [
             InlineKeyboardButton(
-                text="🔐 Политика конфиденциальности",
-                url=site + "/privacy.html",
-            ),
+                text="Получить код",
+                web_app=WebAppInfo(url=settings.webapp_url),
+            )
         ],
     ]
 
     if settings.support_contact:
-        rows.append([
-            InlineKeyboardButton(
-                text="✈️ Написать разработчику",
-                url=settings.support_contact,
-            )
-        ])
+        rows.append(
+            [
+                InlineKeyboardButton(
+                    text="💬 Поддержка",
+                    url=settings.support_contact,
+                )
+            ]
+        )
 
     return InlineKeyboardMarkup(inline_keyboard=rows)
 
@@ -193,11 +177,13 @@ def build_router(settings: Settings, store) -> Router:
             )
             return
 
-        # Бот открыт без ссылки на вход: мини-приложение не сможет выдать код,
-        # поэтому ведём человека на сайт, а не в пустое окно.
+        # Бот открыт без ссылки на вход — только две кнопки.
         await message.answer(
-            WELCOME + "\n\n<b>Что открыть?</b>",
-            reply_markup=app_keyboard(settings),
+            "<b>NSO Diary</b>\n\n"
+            "Нажмите «Получить код» — откроется мини-приложение, "
+            "там будет код для входа на сайт.\n\n"
+            "Если что-то не работает — «Поддержка».",
+            reply_markup=start_keyboard(settings),
         )
 
     @router.callback_query(F.data.startswith("sub:"))
@@ -236,65 +222,6 @@ def build_router(settings: Settings, store) -> Router:
             ),
             )
 
-    @router.message(Command("app", "menu", "everything"))
-    async def on_app(message: Message) -> None:
-        """Все разделы приложения одним меню."""
-        await message.answer(
-            "<b>NSO Diary</b>\n\n"
-            "Всё приложение — в одном меню. Выберите раздел:\n\n"
-            "📘 дневник · 📊 оценки · 💬 чаты · 👤 профиль · 🛠 помощь",
-            reply_markup=app_keyboard(settings),
-        )
-
-    @router.message(Command("privacy", "policy"))
-    async def on_privacy(message: Message) -> None:
-        site = settings.site_origin.rstrip("/")
-
-        await message.answer(
-            "<b>Политика конфиденциальности</b>\n\n"
-            "Проект обрабатывает только имя, класс, оценки и сообщения — "
-            "чтобы показать вам ваш дневник. Данные не продаются и "
-            "не передаются третьим лицам.\n\n"
-            "Подробно: " + site + "/privacy.html",
-            reply_markup=InlineKeyboardMarkup(
-                inline_keyboard=[
-                    [
-                        InlineKeyboardButton(
-                            text="🔐 Открыть политику",
-                            url=site + "/privacy.html",
-                        )
-                    ],
-                ]
-            ),
-        )
-
-    @router.message(Command("team"))
-    async def on_team(message: Message) -> None:
-        site = settings.site_origin.rstrip("/")
-
-        await message.answer(
-            "<b>Команда NSO Diary</b>\n\n"
-            "Проект делают ученики. Нужны разработчики, дизайнеры, "
-            "тестировщики и авторы текстов. Опыт не обязателен.\n\n"
-            "Заполнить заявку — одна минута.",
-            reply_markup=InlineKeyboardMarkup(
-                inline_keyboard=[
-                    [
-                        InlineKeyboardButton(
-                            text="🚀 Оставить заявку",
-                            url=site + "/team-apply.html",
-                        )
-                    ],
-                    [
-                        InlineKeyboardButton(
-                            text="👥 Познакомиться с командой",
-                            url=site + "/team.html",
-                        )
-                    ],
-                ]
-            ),
-        )
-
     @router.message(Command("support"))
     async def on_support(message: Message) -> None:
         """Прямая связь с разработчиком — @mixan2907."""
@@ -310,18 +237,24 @@ def build_router(settings: Settings, store) -> Router:
         await message.answer(
             "Чтобы получить код, начните вход на сайте: там нажмите "
             "«Открыть Telegram» — я пришлю ссылку с нужными данными.",
-            reply_markup=site_keyboard(settings.site_origin, settings.support_contact),
+            reply_markup=start_keyboard(settings),
         )
 
     @router.message(Command("help"))
     async def on_help(message: Message) -> None:
-        await message.answer(WELCOME, reply_markup=site_keyboard(settings.site_origin, settings.support_contact))
+        await message.answer(
+            "<b>NSO Diary</b>\n\n"
+            "«Получить код» — мини-приложение с кодом для входа.\n"
+            "«Поддержка» — написать разработчику.",
+            reply_markup=start_keyboard(settings),
+        )
 
     @router.message()
     async def on_any(message: Message) -> None:
         await message.answer(
-            "Я не понимаю команду. Вот всё приложение — выберите раздел:",
-            reply_markup=app_keyboard(settings),
+            "<b>NSO Diary</b>\n\n"
+            "Нажмите «Получить код» — откроется мини-приложение с кодом.",
+            reply_markup=start_keyboard(settings),
         )
 
     return router
