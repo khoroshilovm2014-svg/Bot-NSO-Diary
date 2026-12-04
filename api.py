@@ -841,14 +841,24 @@ def admin_user_link(
     if not student:
         raise HTTPException(status_code=404, detail="Ученик не найден")
 
-    request = store.create_auth_request(student["id"], "link", 15 * 60)
+    # Одноразовый токен — та же схема, что у ссылки в профиле.
+    # Через auth_requests падало: такого method в базе нет.
+    ttl = 15 * 60
 
-    link = _settings.site_origin.rstrip("/") + "/login.html?one=" + request["id"]
+    token = issue_token(
+        {"sub": student["id"], "scope": "one_time"},
+        _settings.jwt_secret,
+        ttl,
+    )
+
+    link = _settings.site_origin.rstrip("/") + "/login.html?one=" + token
 
     return {
         "ok": True,
         "link": link,
+        "token": token,
         "expires_minutes": 15,
+        "login": student.get("login") or "",
     }
 
 
