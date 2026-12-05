@@ -99,7 +99,23 @@ def rate_limited(path: str, ip: str) -> tuple[bool, int]:
 SAFE_METHODS = {"GET", "HEAD", "OPTIONS"}
 
 
-def origin_ok(request, allowed_origins: set[str], site_origin: str) -> bool:
+def _host_matches(source: str, pattern: str) -> bool:
+    """Грубое сравнение по шаблону вида https://.*\\.vercel\\.app."""
+    import re
+
+    try:
+        return re.match(pattern.replace("\\", "\\\\") if False else pattern,
+                        source) is not None
+    except Exception:  # noqa: BLE001
+        return False
+
+
+def origin_ok(
+    request,
+    allowed_origins: set[str],
+    site_origin: str,
+    origin_regex: str = "",
+) -> bool:
     """Для изменяющих запросов: свой ли Origin.
 
     Нужно, потому что сессия теперь может лежать в cookie — а cookie
@@ -123,6 +139,16 @@ def origin_ok(request, allowed_origins: set[str], site_origin: str) -> bool:
     for allowed in allowed_origins:
         if source.rstrip("/") == allowed.rstrip("/"):
             return True
+
+    # Свои домены по шаблону: vercel-превью, локальные порты и т.п.
+    if origin_regex:
+        try:
+            import re
+
+            if re.fullmatch(origin_regex, source.rstrip("/")):
+                return True
+        except Exception:  # noqa: BLE001
+            pass
 
     return False
 

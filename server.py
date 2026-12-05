@@ -183,6 +183,7 @@ async def hardening_middleware(request: Request, call_next):
         request,
         set(settings.cors_origins or []),
         settings.site_origin,
+        getattr(settings, "cors_origin_regex", "") or "",
     ):
         return JSONResponse(
             status_code=403,
