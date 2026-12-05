@@ -363,7 +363,6 @@ def _device_token(student: dict) -> DirectOut:
         ttl,
     )
 
-    _with_cookie(response, token, ttl)
     return DirectOut(
         token=token,
         expires_in=ttl,
@@ -1899,4 +1898,11 @@ try:
 
     router.include_router(logs_router)
 except Exception:  # noqa: BLE001 — журнал не критичен
+    pass
+
+try:
+    from email_auth import router as email_router
+
+    router.include_router(email_router)
+except Exception:  # noqa: BLE001 — вход по почте не критичен
     pass

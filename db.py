@@ -117,6 +117,36 @@ class SupabaseStore:
 
         return self._select_one("students", login=login.lower())
 
+
+    def find_student_by_email(self, email: str) -> dict | None:
+        """Ищет ученика по привязанной почте."""
+        text = (email or "").strip().lower()
+
+        if not text or "@" not in text:
+            return None
+
+        rows = self._request(
+            "GET",
+            "students",
+            params={
+                "select": "*",
+                "email": "eq." + text,
+                "limit": "1",
+            },
+        ) or []
+
+        return rows[0] if rows else None
+
+    def set_email(self, student_id: str, email: str) -> None:
+        """Привязывает почту к аккаунту."""
+        self._request(
+            "PATCH",
+            "students",
+            params={"id": f"eq.{student_id}"},
+            body={"email": (email or "").strip().lower()},
+            prefer="return=minimal",
+        )
+
     def find_student_by_esia(self, esia_id: str) -> dict | None:
         return self._select_one("students", esia_id=esia_id)
 
@@ -652,6 +682,21 @@ class MemoryStore:
         if not hasattr(self, "_files"):
             self._files = []
         return self._files
+
+
+    def find_student_by_email(self, email: str) -> dict | None:
+        text = (email or "").strip().lower()
+
+        for student in self.students.values():
+            if (student.get("email") or "").strip().lower() == text:
+                return student
+
+        return None
+
+    def set_email(self, student_id: str, email: str) -> None:
+        student = self.students.get(student_id)
+        if student:
+            student["email"] = (email or "").strip().lower()
 
     def set_password(self, student_id: str, password_hash: str) -> None:
         student = self.students.get(student_id)

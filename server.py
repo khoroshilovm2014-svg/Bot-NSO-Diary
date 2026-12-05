@@ -244,7 +244,15 @@ async def activity_middleware(request: Request, call_next):
 
 @app.exception_handler(RuntimeError)
 async def db_error_handler(_: Request, exc: RuntimeError) -> JSONResponse:
-    return JSONResponse(status_code=502, content={"detail": "Ошибка базы данных", "error": str(exc)[:300]})
+    """Наружу — только понятный текст. Детали ошибки не показываем."""
+    import os
+
+    payload = {"detail": "Ошибка базы данных"}
+
+    if os.environ.get("DEBUG") == "1":
+        payload["error"] = str(exc)[:300]
+
+    return JSONResponse(status_code=502, content=payload)
 
 
 @app.post("/tg/webhook/{secret}", include_in_schema=False)
