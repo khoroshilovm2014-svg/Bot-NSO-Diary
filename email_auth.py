@@ -30,6 +30,7 @@ MAX_ATTEMPTS = 5         # попыток ввода
 MAX_SEND = 3             # отправок на адрес за 15 минут
 
 _CODES: dict[str, dict] = {}
+_CHALLENGES: dict[str, str] = {}   # челлендж → почта
 _SENT: dict[str, list] = {}
 
 
@@ -78,6 +79,44 @@ def _db_guard(func):
             _friendlify(error)
 
     return wrapper
+
+def mask_email(email: str) -> str:
+    """d***o@mail.ru — показываем адрес, но не целиком."""
+    local, _, domain = (email or "").partition("@")
+
+    if not local or not domain:
+        return ""
+
+    if len(local) <= 2:
+        shown = local[:1] + "*"
+    else:
+        shown = local[0] + "***" + local[-1]
+
+    return shown + "@" + domain
+
+
+def new_challenge(email: str) -> str:
+    """Отдаёт фронту идентификатор вместо самого адреса."""
+    import uuid
+
+    token = uuid.uuid4().hex
+    _CHALLENGES[token] = email
+
+    return token
+
+
+def issue_code(email: str, student_id: str) -> str:
+    """Создаёт код и запоминает его. Возвращает сам код."""
+    code = f"{random.randint(0, 999999):06d}"
+
+    _CODES[email] = {
+        "code": code,
+        "student_id": student_id,
+        "expires": time.time() + CODE_TTL,
+        "attempts": 0,
+    }
+
+    return code
 
 def normalize_email(value: str) -> str:
     text = (value or "").strip().lower()
@@ -167,7 +206,8 @@ class EmailStartIn(BaseModel):
 
 
 class EmailVerifyIn(BaseModel):
-    email: str = Field(min_length=5, max_length=120)
+    email: str = Field(default="", max_length=120)
+    challenge: str = Field(default="", max_length=64)
     code: str = Field(min_length=4, max_length=8)
 
 
@@ -220,15 +260,7 @@ def email_start(body: EmailStartIn) -> dict:
     history.append(now)
     _SENT[email] = history
 
-    code = f"{random.randint(0, 999999):06d}"
-
-    _CODES[email] = {
-        "code": code,
-        "student_id": student["id"],
-        "expires": now + CODE_TTL,
-        "attempts": 0,
-    }
-
+    code = issue_code(email, student["id"])
     sent, reason = send_code(email, code)
 
     if not sent:
@@ -240,7 +272,8 @@ def email_start(body: EmailStartIn) -> dict:
 @router.post("/auth/email/verify")
 def email_verify(body: EmailVerifyIn, response: Response = None) -> dict:
     """Проверяет код и выдаёт сессию."""
-    email = normalize_email(body.email)
+    email = _CHALLENGES.get((body.challenge or "").strip(), "")
+    email = email or normalize_email(body.email)
 
     if not email:
         raise HTTPException(status_code=422, detail="Неверный адрес почты")
@@ -270,6 +303,7 @@ def email_verify(body: EmailVerifyIn, response: Response = None) -> dict:
         raise HTTPException(status_code=404, detail="Аккаунт не найден")
 
     _CODES.pop(email, None)
+    _CHALLENGES.pop((body.challenge or "").strip(), None)
 
     api = _api()
     ttl = 60 * 60 * 24 * 90

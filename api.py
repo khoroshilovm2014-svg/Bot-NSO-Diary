@@ -307,7 +307,7 @@ class DirectOut(BaseModel):
     student: dict
 
 
-@router.post("/auth/direct", response_model=DirectOut)
+@router.post("/auth/direct", response_model=None)
 def auth_direct(
     body: LoginIn, response: Response = None, store=Depends(get_store)
 ) -> DirectOut:
@@ -332,6 +332,37 @@ def auth_direct(
             detail={
                 "code": "blocked" if flags.get("blocked") else "restricted",
                 "message": "Доступ ограничен. Напишите в поддержку в Telegram: @nso_diary_bot",
+            },
+        )
+
+    # Почта привязана — подтверждаем вход кодом на неё. Telegram не нужен.
+    email = (student.get("email") or "").strip().lower()
+
+    if email:
+        try:
+            import email_auth
+
+            code = email_auth.issue_code(email, student["id"])
+            sent, reason = email_auth.send_code(email, code)
+            masked = email_auth.mask_email(email)
+            challenge = email_auth.new_challenge(email)
+        except Exception:  # noqa: BLE001
+            sent, reason, masked = False, "Не удалось отправить код", ""
+
+        from fastapi.responses import JSONResponse
+
+        return JSONResponse(
+            status_code=202,
+            content={
+                "needs_code": True,
+                "email": masked,
+                "challenge": challenge,
+                "sent": sent,
+                "hint": (
+                    "Код отправлен на почту"
+                    if sent
+                    else (reason or "Почта пока не настроена")
+                ),
             },
         )
 
