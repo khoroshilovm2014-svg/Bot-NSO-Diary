@@ -15,6 +15,22 @@ jobs:
     runs-on: ubuntu-latest
 
     steps:
+      - name: Проверка секретов
+        env:
+          MAIL_USER: ${{ secrets.MAIL_USERNAME }}
+          MAIL_PASSWORD: ${{ secrets.MAIL_PASSWORD }}
+        run: |
+          python3 - <<'PY'
+          import os
+          u = os.environ.get("MAIL_USER", "")
+          p = os.environ.get("MAIL_PASSWORD", "")
+          print("логин:", u or "ПУСТО")
+          print("длина пароля:", len(p))
+          print("есть пробелы:", " " in p)
+          print("не-ASCII символы:", any(ord(c) > 127 for c in p))
+          print("первый и последний символ:", (p[:1] + "..." + p[-1:]) if p else "—")
+          PY
+
       - name: Отправить письмо через mail.ru
         env:
           MAIL_USER: ${{ secrets.MAIL_USERNAME }}
@@ -31,24 +47,18 @@ jobs:
           to = os.environ["TO"]
           code = os.environ["CODE"]
 
-          message = EmailMessage()
-          message["Subject"] = f"NSO Diary — код входа {code}"
-          message["From"] = f"NSO Дневник <{user}>"
-          message["To"] = to
-          message.set_content(
-              "Здравствуйте!\n\n"
-              f"Код для входа в NSO Diary: {code}\n\n"
-              "Код действует 10 минут. Если вы не запрашивали вход — "
-              "просто проигнорируйте это письмо.\n\n"
-              "— NSO Diary\n"
-              "https://diary-nso.vercel.app"
-          )
+          msg = EmailMessage()
+          msg["Subject"] = f"NSO Diary — код входа {code}"
+          msg["From"] = f"NSO Дневник <{user}>"
+          msg["To"] = to
+          msg.set_content(f"Код для входа в NSO Diary: {code}\n\n"
+                          "Действует 10 минут.\n— NSO Diary")
 
-          context = ssl.create_default_context()
+          ctx = ssl.create_default_context()
+          with smtplib.SMTP_SSL("smtp.mail.ru", 465, context=ctx, timeout=40) as s:
+              print("SMTP отвечает:", s.noop())
+              s.login(user, password)
+              s.send_message(msg)
 
-          with smtplib.SMTP_SSL("smtp.mail.ru", 465, context=context, timeout=40) as smtp:
-              smtp.login(user, password)
-              smtp.send_message(message)
-
-          print("Письмо отправлено")
+          print("ПИСЬМО ОТПРАВЛЕНО")
           PY
