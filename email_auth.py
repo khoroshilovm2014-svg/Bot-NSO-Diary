@@ -1,18 +1,20 @@
 """Вход по почте: код на e-mail вместо Telegram.
 
-Работает без настроек: если SMTP не задан, код просто не отправляется,
-и приложение честно говорит «почта не настроена» — ничего не ломается.
+Отправка по трём путям, по порядку:
+    1. GitHub Actions (Render блокирует SMTP, GitHub — нет)
+    2. Brevo по HTTPS
+    3. SMTP напрямую (только если MAIL_FORCE_SMTP=1)
 
-Настройки (Render → Environment):
-    SMTP_HOST      например smtp.yandex.ru
-    SMTP_PORT      465 (SSL) или 587 (STARTTLS)
-    SMTP_USER      логин почты
-    SMTP_PASSWORD  пароль приложения (не обычный пароль!)
-    SMTP_FROM      адрес отправителя (можно = SMTP_USER)
+Переменные окружения:
+    GITHUB_TOKEN, GITHUB_REPO, GITHUB_REF   — почтальон через GitHub
+    BREVO_API_KEY, BREVO_FROM               — отправка через Brevo
+    SMTP_HOST, SMTP_PORT, SMTP_USER,
+    SMTP_PASSWORD, SMTP_FROM                — обычный SMTP
 """
 
 from __future__ import annotations
 
+import json
 import os
 import random
 import smtplib
@@ -25,12 +27,12 @@ from pydantic import BaseModel, Field
 
 router = APIRouter(tags=["email"])
 
-CODE_TTL = 10 * 60       # код живёт 10 минут
-MAX_ATTEMPTS = 5         # попыток ввода
-MAX_SEND = 3             # отправок на адрес за 15 минут
+CODE_TTL = 10 * 60
+MAX_ATTEMPTS = 5
+MAX_SEND = 3
 
 _CODES: dict[str, dict] = {}
-_CHALLENGES: dict[str, str] = {}   # челлендж → почта
+_CHALLENGES: dict[str, str] = {}
 _SENT: dict[str, list] = {}
 
 
@@ -49,26 +51,8 @@ def _store():
     return _api().get_store()
 
 
-def _settings():
-    return _api()._settings
-
-
-def _friendlify(error: Exception) -> None:
-    """Переводит ошибку базы в понятный совет."""
-    text = str(error).lower()
-
-    if "email" in text or "42703" in text or "pgrst204" in text:
-        raise HTTPException(
-            status_code=503,
-            detail=("Вход по почте ещё не включён — "
-                    "выполните sql/18_email.sql в Supabase"),
-        ) from error
-
-    raise error
-
-
-def _db_guard(func):
-    """Любая ошибка базы → понятный ответ вместо 502."""
+def _guard_db(func):
+    """Ошибки базы → понятный ответ вместо 502."""
     import functools
 
     @functools.wraps(func)
@@ -76,37 +60,57 @@ def _db_guard(func):
         try:
             return func(*args, **kwargs)
         except RuntimeError as error:
-            _friendlify(error)
+            text = str(error).lower()
+
+            if "email" in text or "42703" in text or "pgrst204" in text:
+                raise HTTPException(
+                    status_code=503,
+                    detail=("Почта ещё не включена — выполните "
+                            "sql/18_email.sql в Supabase"),
+                ) from error
+
+            raise
 
     return wrapper
 
+
+# --------------------------------------------------------------------------
+# Почта и коды
+# --------------------------------------------------------------------------
+
+
+def normalize_email(value: str) -> str:
+    text = (value or "").strip().lower()
+
+    if "@" not in text or len(text) > 120:
+        return ""
+
+    local, _, domain = text.partition("@")
+
+    if not local or "." not in domain:
+        return ""
+
+    allowed = set("abcdefghijklmnopqrstuvwxyz0123456789._+-@")
+
+    if any(ch not in allowed for ch in text):
+        return ""
+
+    return text
+
+
 def mask_email(email: str) -> str:
-    """d***o@mail.ru — показываем адрес, но не целиком."""
+    """d***o@mail.ru — адрес виден, но не целиком."""
     local, _, domain = (email or "").partition("@")
 
     if not local or not domain:
         return ""
 
-    if len(local) <= 2:
-        shown = local[:1] + "*"
-    else:
-        shown = local[0] + "***" + local[-1]
+    shown = local[:1] + "*" if len(local) <= 2 else local[0] + "***" + local[-1]
 
     return shown + "@" + domain
 
 
-def new_challenge(email: str) -> str:
-    """Отдаёт фронту идентификатор вместо самого адреса."""
-    import uuid
-
-    token = uuid.uuid4().hex
-    _CHALLENGES[token] = email
-
-    return token
-
-
 def issue_code(email: str, student_id: str) -> str:
-    """Создаёт код и запоминает его. Возвращает сам код."""
     code = f"{random.randint(0, 999999):06d}"
 
     _CODES[email] = {
@@ -118,69 +122,30 @@ def issue_code(email: str, student_id: str) -> str:
 
     return code
 
-def normalize_email(value: str) -> str:
-    text = (value or "").strip().lower()
-
-    if "@" not in text:
-        return ""
-
-    local, _, domain = text.partition("@")
-
-    if not local or "." not in domain:
-        return ""
-
-    if len(text) > 120:
-        return ""
-
-    allowed = set("abcdefghijklmnopqrstuvwxyz0123456789._+-@")
-
-    if any(ch not in allowed for ch in text):
-        return ""
-
-    return text
-
 
 # --------------------------------------------------------------------------
-# Отправка письма
+# 1. GitHub Actions
 # --------------------------------------------------------------------------
-
-
-def smtp_ready() -> bool:
-    return bool(os.environ.get("SMTP_HOST") and os.environ.get("SMTP_USER"))
 
 
 def github_ready() -> bool:
-    """Настроен ли почтальон через GitHub Actions."""
-    return bool(
-        os.environ.get("GITHUB_TOKEN")
-        and os.environ.get("GITHUB_REPO")
-    )
+    return bool(os.environ.get("GITHUB_TOKEN") and os.environ.get("GITHUB_REPO"))
 
 
 def send_via_github(email: str, code: str) -> tuple[bool, str]:
-    """Запускает workflow в GitHub — он отправит письмо с нашего mail.ru.
-
-    Почему так: Render блокирует SMTP-порты, а GitHub Actions — нет.
-    Задержка 10–30 секунд, зато письмо реально от diary.nso@mail.ru.
-    """
-    import json
+    """Дёргает workflow — он отправит письмо с нашего mail.ru."""
     import urllib.request
 
     token = os.environ.get("GITHUB_TOKEN", "")
     repo = os.environ.get("GITHUB_REPO", "")
     ref = os.environ.get("GITHUB_REF", "main") or "main"
 
-    if not token or not repo:
-        return False, "GitHub не настроен"
-
-    body = {
-        "ref": ref,
-        "inputs": {"to": email, "code": code},
-    }
+    body = json.dumps({"ref": ref, "inputs": {"to": email, "code": code}})
 
     request = urllib.request.Request(
-        f"https://api.github.com/repos/{repo}/actions/workflows/send-mail.yml/dispatches",
-        data=json.dumps(body).encode(),
+        f"https://api.github.com/repos/{repo}/actions/workflows/"
+        "send-mail.yml/dispatches",
+        data=body.encode(),
         headers={
             "Authorization": f"Bearer {token}",
             "Accept": "application/vnd.github+json",
@@ -191,23 +156,26 @@ def send_via_github(email: str, code: str) -> tuple[bool, str]:
     )
 
     try:
-        with urllib.request.urlopen(request, timeout=25) as response:
+        with urllib.request.urlopen(request, timeout=20) as response:
             ok = 200 <= response.status < 300
             return ok, "" if ok else f"GitHub HTTP {response.status}"
 
     except Exception as error:  # noqa: BLE001
         short = str(error).replace("\n", " ")[:120]
-        return False, f"{type(error).__name__}: {short}"
+
+        return False, f"GitHub: {type(error).__name__}: {short}"
+
+
+# --------------------------------------------------------------------------
+# 2. Brevo по HTTPS
+# --------------------------------------------------------------------------
 
 
 def brevo_ready() -> bool:
-    """Есть ли ключ Brevo — отправка по HTTPS, порт 443."""
     return bool(os.environ.get("BREVO_API_KEY"))
 
 
 def send_via_brevo(email: str, code: str) -> tuple[bool, str]:
-    """Отправка письма через HTTPS-API Brevo (Render не блокирует 443)."""
-    import json
     import urllib.request
 
     api_key = os.environ.get("BREVO_API_KEY", "")
@@ -220,13 +188,7 @@ def send_via_brevo(email: str, code: str) -> tuple[bool, str]:
         "sender": {"email": sender, "name": "NSO Дневник"},
         "to": [{"email": email}],
         "subject": f"NSO Diary — код входа {code}",
-        "textContent": (
-            "Здравствуйте!\n\n"
-            f"Код для входа в NSO Diary: {code}\n\n"
-            "Код действует 10 минут. Если вы не запрашивали вход — "
-            "просто проигнорируйте это письмо.\n\n"
-            "— NSO Diary\nhttps://diary-nso.vercel.app"
-        ),
+        "textContent": _text(code),
     }
 
     request = urllib.request.Request(
@@ -241,71 +203,85 @@ def send_via_brevo(email: str, code: str) -> tuple[bool, str]:
     )
 
     try:
-        with urllib.request.urlopen(request, timeout=25) as response:
+        with urllib.request.urlopen(request, timeout=20) as response:
             ok = 200 <= response.status < 300
             return ok, "" if ok else f"Brevo HTTP {response.status}"
 
     except Exception as error:  # noqa: BLE001
         short = str(error).replace("\n", " ")[:120]
-        return False, f"{type(error).__name__}: {short}"
+
+        return False, f"Brevo: {type(error).__name__}: {short}"
 
 
-def send_code(email: str, code: str) -> tuple[bool, str]:
-    """Отправляет код. Порядок: GitHub Actions → Brevo → SMTP."""
-    if github_ready():
-        ok, reason = send_via_github(email, code)
+# --------------------------------------------------------------------------
+# 3. SMTP (на Render не работает)
+# --------------------------------------------------------------------------
 
-        if ok:
-            return True, ""
 
-        # GitHub не ответил — пробуем дальше.
+def smtp_ready() -> bool:
+    return bool(os.environ.get("SMTP_HOST") and os.environ.get("SMTP_USER"))
 
-    if brevo_ready():
-        return send_via_brevo(email, code)
 
-    if not smtp_ready():
-        return False, "Почта пока не настроена на сервере"
+def _text(code: str) -> str:
+    return (
+        "NSO Diary — код входа\n\n"
+        f"Ваш код: {code}\n\n"
+        "Введите его на сайте diary-nso.vercel.app.\n"
+        "Код действует 10 минут и срабатывает один раз.\n\n"
+        "Если вы не запрашивали вход — проигнорируйте письмо.\n\n"
+        "— NSO Diary\n"
+        "Не является официальным приложением Минобразования НСО"
+    )
 
+
+def send_via_smtp(email: str, code: str) -> tuple[bool, str]:
     host = os.environ.get("SMTP_HOST", "")
     port = int(os.environ.get("SMTP_PORT", "465"))
     user = os.environ.get("SMTP_USER", "")
     password = os.environ.get("SMTP_PASSWORD", "")
     sender = os.environ.get("SMTP_FROM", user)
 
-    text = (
-        "Здравствуйте!\n\n"
-        f"Код для входа в NSO Diary: {code}\n\n"
-        "Код действует 10 минут. Если вы не запрашивали вход — "
-        "просто проигнорируйте это письмо.\n\n"
-        "— NSO Diary\n"
-        "https://diary-nso.vercel.app"
-    )
-
     message = EmailMessage()
     message["Subject"] = f"NSO Diary — код входа {code}"
-    message["From"] = sender
+    message["From"] = f"NSO Дневник <{sender}>"
     message["To"] = email
-    message.set_content(text)
+    message.set_content(_text(code))
 
     try:
-        if port == 465:
-            context = ssl.create_default_context()
+        context = ssl.create_default_context()
 
-            with smtplib.SMTP_SSL(host, port, context=context, timeout=20) as smtp:
-                smtp.login(user, password)
-                smtp.send_message(message)
-        else:
-            with smtplib.SMTP(host, port, timeout=20) as smtp:
-                smtp.starttls(context=ssl.create_default_context())
-                smtp.login(user, password)
-                smtp.send_message(message)
+        with smtplib.SMTP_SSL(host, port, context=context, timeout=15) as smtp:
+            smtp.login(user, password)
+            smtp.send_message(message)
 
         return True, ""
 
     except Exception as error:  # noqa: BLE001
-        print(f"[email] не отправлено: {type(error).__name__}: {str(error)[:160]}",
-              flush=True)
-        return False, "Не удалось отправить письмо"
+        short = str(error).replace("\n", " ")[:120]
+
+        return False, f"SMTP: {type(error).__name__}: {short}"
+
+
+# --------------------------------------------------------------------------
+# Общая отправка
+# --------------------------------------------------------------------------
+
+
+def send_code(email: str, code: str) -> tuple[bool, str]:
+    """Порядок: GitHub → Brevo → (SMTP только по флагу)."""
+    if github_ready():
+        return send_via_github(email, code)
+
+    if brevo_ready():
+        return send_via_brevo(email, code)
+
+    if os.environ.get("MAIL_FORCE_SMTP") == "1" and smtp_ready():
+        return send_via_smtp(email, code)
+
+    return False, (
+        "Почта не настроена: добавьте GITHUB_TOKEN и GITHUB_REPO "
+        "в переменные Render"
+    )
 
 
 # --------------------------------------------------------------------------
@@ -330,15 +306,9 @@ class EmailVerifyIn(BaseModel):
 
 @router.get("/auth/email/status")
 def email_status() -> dict:
-    """Готова ли почта — чтобы фронт показал вкладку.
-
-    Учитываем все способы: GitHub Actions (Render блокирует SMTP),
-    Brevo по HTTPS и обычный SMTP.
-    """
-    ready = smtp_ready() or brevo_ready() or github_ready()
-
+    """Готова ли почта — фронт показывает вкладку по этому ответу."""
     return {
-        "ready": ready,
+        "ready": github_ready() or brevo_ready() or smtp_ready(),
         "github": github_ready(),
         "brevo": brevo_ready(),
         "smtp": smtp_ready(),
@@ -346,7 +316,7 @@ def email_status() -> dict:
 
 
 @router.post("/auth/email/start")
-@_db_guard
+@_guard_db
 def email_start(body: EmailStartIn) -> dict:
     """Отправляет код на почту, привязанную к аккаунту."""
     email = normalize_email(body.email)
@@ -363,8 +333,11 @@ def email_start(body: EmailStartIn) -> dict:
     student = finder(email)
 
     if not student:
-        # Не раскрываем, есть ли такой аккаунт.
-        return {"ok": True, "sent": False, "hint": "Эта почта не привязана ни к одному аккаунту"}
+        return {
+            "ok": True,
+            "sent": False,
+            "hint": "Эта почта не привязана ни к одному аккаунту",
+        }
 
     flags = _api().student_flags(student["id"])
 
@@ -386,17 +359,18 @@ def email_start(body: EmailStartIn) -> dict:
     code = issue_code(email, student["id"])
     sent, reason = send_code(email, code)
 
-    if not sent:
-        return {"ok": True, "sent": False, "hint": reason}
-
-    return {"ok": True, "sent": True, "hint": "Код отправлен на почту"}
+    return {
+        "ok": True,
+        "sent": sent,
+        "hint": "Код отправлен на почту" if sent else (reason or "Не отправлено"),
+    }
 
 
 @router.post("/auth/email/verify")
 def email_verify(body: EmailVerifyIn, response: Response = None) -> dict:
     """Проверяет код и выдаёт сессию."""
-    email = _CHALLENGES.get((body.challenge or "").strip(), "")
-    email = email or normalize_email(body.email)
+    challenge = (body.challenge or "").strip()
+    email = _CHALLENGES.get(challenge, "") or normalize_email(body.email)
 
     if not email:
         raise HTTPException(status_code=422, detail="Неверный адрес почты")
@@ -426,7 +400,7 @@ def email_verify(body: EmailVerifyIn, response: Response = None) -> dict:
         raise HTTPException(status_code=404, detail="Аккаунт не найден")
 
     _CODES.pop(email, None)
-    _CHALLENGES.pop((body.challenge or "").strip(), None)
+    _CHALLENGES.pop(challenge, None)
 
     api = _api()
     ttl = 60 * 60 * 24 * 90
@@ -444,13 +418,6 @@ def email_verify(body: EmailVerifyIn, response: Response = None) -> dict:
     except Exception:  # noqa: BLE001
         pass
 
-    try:
-        import chat
-
-        chat.touch(student["id"])
-    except Exception:  # noqa: BLE001
-        pass
-
     return {
         "token": token,
         "expires_in": ttl,
@@ -463,9 +430,9 @@ def email_verify(body: EmailVerifyIn, response: Response = None) -> dict:
 
 
 @router.post("/profile/email")
-@_db_guard
+@_guard_db
 def set_email(body: EmailStartIn, authorization: str | None = Header(default=None)) -> dict:
-    """Привязывает почту к аккаунту (нужна сессия)."""
+    """Привязывает почту (нужна сессия)."""
     api = _api()
 
     if not authorization or not authorization.lower().startswith("bearer "):
