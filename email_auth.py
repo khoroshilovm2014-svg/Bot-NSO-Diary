@@ -364,7 +364,7 @@ def email_start(body: EmailStartIn) -> dict:
 
     if not student:
         # Не раскрываем, есть ли такой аккаунт.
-        return {"ok": True, "sent": False, "hint": "Если почта привязана — код отправлен"}
+        return {"ok": True, "sent": False, "hint": "Эта почта не привязана ни к одному аккаунту"}
 
     flags = _api().student_flags(student["id"])
 
