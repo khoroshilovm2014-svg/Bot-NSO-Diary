@@ -330,8 +330,19 @@ class EmailVerifyIn(BaseModel):
 
 @router.get("/auth/email/status")
 def email_status() -> dict:
-    """Готова ли почта — чтобы фронт мог спрятать кнопку."""
-    return {"ready": smtp_ready()}
+    """Готова ли почта — чтобы фронт показал вкладку.
+
+    Учитываем все способы: GitHub Actions (Render блокирует SMTP),
+    Brevo по HTTPS и обычный SMTP.
+    """
+    ready = smtp_ready() or brevo_ready() or github_ready()
+
+    return {
+        "ready": ready,
+        "github": github_ready(),
+        "brevo": brevo_ready(),
+        "smtp": smtp_ready(),
+    }
 
 
 @router.post("/auth/email/start")
