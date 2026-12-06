@@ -1,0 +1,54 @@
+name: Send login code
+
+on:
+  workflow_dispatch:
+    inputs:
+      to:
+        description: "Кому отправить письмо"
+        required: true
+      code:
+        description: "Код входа"
+        required: true
+
+jobs:
+  send:
+    runs-on: ubuntu-latest
+
+    steps:
+      - name: Отправить письмо через mail.ru
+        env:
+          MAIL_USER: ${{ secrets.MAIL_USERNAME }}
+          MAIL_PASSWORD: ${{ secrets.MAIL_PASSWORD }}
+          TO: ${{ inputs.to }}
+          CODE: ${{ inputs.code }}
+        run: |
+          python3 - <<'PY'
+          import os, smtplib, ssl
+          from email.message import EmailMessage
+
+          user = os.environ["MAIL_USER"]
+          password = os.environ["MAIL_PASSWORD"]
+          to = os.environ["TO"]
+          code = os.environ["CODE"]
+
+          message = EmailMessage()
+          message["Subject"] = f"NSO Diary — код входа {code}"
+          message["From"] = f"NSO Дневник <{user}>"
+          message["To"] = to
+          message.set_content(
+              "Здравствуйте!\n\n"
+              f"Код для входа в NSO Diary: {code}\n\n"
+              "Код действует 10 минут. Если вы не запрашивали вход — "
+              "просто проигнорируйте это письмо.\n\n"
+              "— NSO Diary\n"
+              "https://diary-nso.vercel.app"
+          )
+
+          context = ssl.create_default_context()
+
+          with smtplib.SMTP_SSL("smtp.mail.ru", 465, context=context, timeout=40) as smtp:
+              smtp.login(user, password)
+              smtp.send_message(message)
+
+          print("Письмо отправлено")
+          PY
