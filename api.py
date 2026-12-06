@@ -50,6 +50,8 @@ class RegisterIn(BaseModel):
     device_id: str = Field(min_length=8, max_length=80)
     name: str = Field(min_length=2, max_length=120)
     class_name: str = Field(default="", max_length=40)
+    # Почта обязательна и потом не меняется: по ней приходит код входа.
+    email: str = Field(min_length=5, max_length=120)
 
 
 class DeviceIn(BaseModel):
@@ -307,7 +309,7 @@ class DirectOut(BaseModel):
     student: dict
 
 
-@router.post("/auth/direct", response_model=None)
+@router.post("/auth/direct", response_model=DirectOut)
 def auth_direct(
     body: LoginIn, response: Response = None, store=Depends(get_store)
 ) -> DirectOut:
@@ -332,37 +334,6 @@ def auth_direct(
             detail={
                 "code": "blocked" if flags.get("blocked") else "restricted",
                 "message": "Доступ ограничен. Напишите в поддержку в Telegram: @nso_diary_bot",
-            },
-        )
-
-    # Почта привязана — подтверждаем вход кодом на неё. Telegram не нужен.
-    email = (student.get("email") or "").strip().lower()
-
-    if email:
-        try:
-            import email_auth
-
-            code = email_auth.issue_code(email, student["id"])
-            sent, reason = email_auth.send_code(email, code)
-            masked = email_auth.mask_email(email)
-            challenge = email_auth.new_challenge(email)
-        except Exception:  # noqa: BLE001
-            sent, reason, masked = False, "Не удалось отправить код", ""
-
-        from fastapi.responses import JSONResponse
-
-        return JSONResponse(
-            status_code=202,
-            content={
-                "needs_code": True,
-                "email": masked,
-                "challenge": challenge,
-                "sent": sent,
-                "hint": (
-                    "Код отправлен на почту"
-                    if sent
-                    else (reason or "Почта пока не настроена")
-                ),
             },
         )
 
@@ -416,6 +387,15 @@ def register(
     """
     device_id = body.device_id.strip()
 
+    # Почта обязательна: по ней приходит код входа. Потом её не поменять.
+    email = (getattr(body, "email", "") or "").strip().lower()
+
+    if "@" not in email or "." not in email.split("@")[-1] or len(email) > 120:
+        raise HTTPException(
+            status_code=422,
+            detail="Введите настоящую почту — на неё будет приходить код",
+        )
+
     # Устройство уже регистрировалось — возвращаем тот же аккаунт.
     finder = getattr(store, "find_student_by_device", None)
     if callable(finder):
@@ -438,6 +418,21 @@ def register(
     name = body.name.strip()
     class_name = body.class_name.strip()
 
+    # Одна почта — один аккаунт.
+    email_finder = getattr(store, "find_student_by_email", None)
+
+    if callable(email_finder):
+        try:
+            taken = email_finder(email)
+        except Exception:  # noqa: BLE001
+            taken = None
+
+        if taken:
+            raise HTTPException(
+                status_code=409,
+                detail="Эта почта уже используется. Войдите по почте.",
+            )
+
     # Логин генерируем из устройства — он уникален и не мешает.
     login = "dev_" + device_id.strip().lower()[:36]
 
@@ -452,6 +447,15 @@ def register(
         full_name=name,
         class_name=class_name,
     )
+
+    mailer = getattr(store, "set_email", None)
+
+    if callable(mailer):
+        try:
+            mailer(student["id"], email)
+            student["email"] = email
+        except Exception:  # noqa: BLE001
+            pass
 
     binder = getattr(store, "set_device", None)
     if callable(binder):

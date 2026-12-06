@@ -149,8 +149,120 @@ def smtp_ready() -> bool:
     return bool(os.environ.get("SMTP_HOST") and os.environ.get("SMTP_USER"))
 
 
+def github_ready() -> bool:
+    """Настроен ли почтальон через GitHub Actions."""
+    return bool(
+        os.environ.get("GITHUB_TOKEN")
+        and os.environ.get("GITHUB_REPO")
+    )
+
+
+def send_via_github(email: str, code: str) -> tuple[bool, str]:
+    """Запускает workflow в GitHub — он отправит письмо с нашего mail.ru.
+
+    Почему так: Render блокирует SMTP-порты, а GitHub Actions — нет.
+    Задержка 10–30 секунд, зато письмо реально от diary.nso@mail.ru.
+    """
+    import json
+    import urllib.request
+
+    token = os.environ.get("GITHUB_TOKEN", "")
+    repo = os.environ.get("GITHUB_REPO", "")
+    ref = os.environ.get("GITHUB_REF", "main") or "main"
+
+    if not token or not repo:
+        return False, "GitHub не настроен"
+
+    body = {
+        "ref": ref,
+        "inputs": {"to": email, "code": code},
+    }
+
+    request = urllib.request.Request(
+        f"https://api.github.com/repos/{repo}/actions/workflows/send-mail.yml/dispatches",
+        data=json.dumps(body).encode(),
+        headers={
+            "Authorization": f"Bearer {token}",
+            "Accept": "application/vnd.github+json",
+            "X-GitHub-Api-Version": "2022-11-28",
+            "Content-Type": "application/json",
+        },
+        method="POST",
+    )
+
+    try:
+        with urllib.request.urlopen(request, timeout=25) as response:
+            ok = 200 <= response.status < 300
+            return ok, "" if ok else f"GitHub HTTP {response.status}"
+
+    except Exception as error:  # noqa: BLE001
+        short = str(error).replace("\n", " ")[:120]
+        return False, f"{type(error).__name__}: {short}"
+
+
+def brevo_ready() -> bool:
+    """Есть ли ключ Brevo — отправка по HTTPS, порт 443."""
+    return bool(os.environ.get("BREVO_API_KEY"))
+
+
+def send_via_brevo(email: str, code: str) -> tuple[bool, str]:
+    """Отправка письма через HTTPS-API Brevo (Render не блокирует 443)."""
+    import json
+    import urllib.request
+
+    api_key = os.environ.get("BREVO_API_KEY", "")
+    sender = os.environ.get("BREVO_FROM") or os.environ.get("SMTP_FROM", "")
+
+    if not api_key or not sender:
+        return False, "Brevo не настроен"
+
+    body = {
+        "sender": {"email": sender, "name": "NSO Дневник"},
+        "to": [{"email": email}],
+        "subject": f"NSO Diary — код входа {code}",
+        "textContent": (
+            "Здравствуйте!\n\n"
+            f"Код для входа в NSO Diary: {code}\n\n"
+            "Код действует 10 минут. Если вы не запрашивали вход — "
+            "просто проигнорируйте это письмо.\n\n"
+            "— NSO Diary\nhttps://diary-nso.vercel.app"
+        ),
+    }
+
+    request = urllib.request.Request(
+        "https://api.brevo.com/v3/smtp/email",
+        data=json.dumps(body).encode(),
+        headers={
+            "Content-Type": "application/json",
+            "api-key": api_key,
+            "Accept": "application/json",
+        },
+        method="POST",
+    )
+
+    try:
+        with urllib.request.urlopen(request, timeout=25) as response:
+            ok = 200 <= response.status < 300
+            return ok, "" if ok else f"Brevo HTTP {response.status}"
+
+    except Exception as error:  # noqa: BLE001
+        short = str(error).replace("\n", " ")[:120]
+        return False, f"{type(error).__name__}: {short}"
+
+
 def send_code(email: str, code: str) -> tuple[bool, str]:
-    """Отправляет код. Возвращает (успех, причина)."""
+    """Отправляет код. Порядок: GitHub Actions → Brevo → SMTP."""
+    if github_ready():
+        ok, reason = send_via_github(email, code)
+
+        if ok:
+            return True, ""
+
+        # GitHub не ответил — пробуем дальше.
+
+    if brevo_ready():
+        return send_via_brevo(email, code)
+
     if not smtp_ready():
         return False, "Почта пока не настроена на сервере"
 
