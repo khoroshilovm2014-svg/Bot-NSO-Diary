@@ -635,6 +635,7 @@ class ProfileOut(BaseModel):
     marks: int = 0
     average: float | None = None
     has_password: bool = False
+    email: str = ""
     # Пароль, который задал админ. Пусто, если ученик поставил свой.
     admin_password: str = ""
 
@@ -674,6 +675,7 @@ def _profile_payload(student: dict, store) -> ProfileOut:
         marks=len(numbers),
         average=average,
         has_password=bool(student.get("password_hash")),
+        email=student.get("email") or "",
         admin_password=student.get("admin_password") or "",
     )
 
