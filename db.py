@@ -147,6 +147,35 @@ class SupabaseStore:
             prefer="return=minimal",
         )
 
+    def set_eljur(self, student_id: str, cookies_enc: str,
+                  user_id: str) -> None:
+        """Сохраняет зашифрованные cookies портала."""
+        self._request(
+            "PATCH",
+            "students",
+            params={"id": f"eq.{student_id}"},
+            body={
+                "eljur_cookies": cookies_enc,
+                "eljur_user": user_id or "",
+            },
+            prefer="return=minimal",
+        )
+
+    def mark_eljur_synced(self, student_id: str) -> None:
+        """Отмечает время последней синхронизации портала."""
+        from datetime import datetime, timezone
+
+        try:
+            self._request(
+                "PATCH",
+                "students",
+                params={"id": f"eq.{student_id}"},
+                body={"eljur_synced_at": datetime.now(timezone.utc).isoformat()},
+                prefer="return=minimal",
+            )
+        except RuntimeError:
+            pass
+
     def find_student_by_esia(self, esia_id: str) -> dict | None:
         return self._select_one("students", esia_id=esia_id)
 
@@ -697,6 +726,20 @@ class MemoryStore:
         student = self.students.get(student_id)
         if student:
             student["email"] = (email or "").strip().lower()
+
+    def set_eljur(self, student_id: str, cookies_enc: str,
+                  user_id: str) -> None:
+        student = self.students.get(student_id)
+        if student:
+            student["eljur_cookies"] = cookies_enc
+            student["eljur_user"] = user_id or ""
+
+    def mark_eljur_synced(self, student_id: str) -> None:
+        from datetime import datetime, timezone
+
+        student = self.students.get(student_id)
+        if student:
+            student["eljur_synced_at"] = datetime.now(timezone.utc).isoformat()
 
     def set_password(self, student_id: str, password_hash: str) -> None:
         student = self.students.get(student_id)

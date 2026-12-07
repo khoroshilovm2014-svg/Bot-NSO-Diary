@@ -731,7 +731,7 @@ def admin_reply(
 
 def _all_students() -> list[dict]:
     """Все ученики для админки. Пароли наружу не отдаём."""
-    fields = ("id", "login", "full_name", "class_name", "created_at")
+    fields = ("id", "login", "full_name", "class_name", "email", "created_at")
 
     if not _has_supabase():
         return [
@@ -807,6 +807,7 @@ def admin_users(_: dict = Depends(admin_guard)) -> dict:
                 "login": student.get("login") or "",
                 "name": student.get("full_name") or "Ученик",
                 "class_name": student.get("class_name") or "",
+                "email": student.get("email") or "",
                 "created_at": student.get("created_at"),
                 "blocked": bool(flags.get("blocked")),
                 "sync_disabled": bool(flags.get("sync_disabled")),

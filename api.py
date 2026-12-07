@@ -1943,3 +1943,17 @@ try:
     router.include_router(email_router)
 except Exception:  # noqa: BLE001 — вход по почте не критичен
     pass
+
+try:
+    from eljur_sync import router as eljur_router
+
+    router.include_router(eljur_router)
+except Exception:  # noqa: BLE001 — прямая синхронизация не критична
+    pass
+
+try:
+    from ai_chat import router as ai_router
+
+    router.include_router(ai_router)
+except Exception:  # noqa: BLE001 — ИИ-агент не критичен
+    pass
