@@ -50,6 +50,30 @@ def ai_ready() -> bool:
     return bool(os.environ.get("AI_API_KEY"))
 
 
+def _clean(value: str, fallback: str) -> str:
+    """Названия вида «GPT 4 mini» не годятся — нужен id модели."""
+    text = (value or "").strip()
+
+    if not text or " " in text:
+        return fallback
+
+    return text
+
+
+def models() -> dict[str, str]:
+    """Три уровня: дешёвый, умный, максимальный.
+
+    Переопределяются переменными AI_MODEL_FAST / SMART / DEEP.
+    """
+    base = os.environ.get("AI_MODEL") or ""
+
+    return {
+        "fast": _clean(os.environ.get("AI_MODEL_FAST", ""), base or "gpt-4o-mini"),
+        "smart": _clean(os.environ.get("AI_MODEL_SMART", ""), base or "deepseek-chat"),
+        "deep": _clean(os.environ.get("AI_MODEL_DEEP", ""), "deepseek-reasoner"),
+    }
+
+
 def _student(authorization: str | None) -> dict:
     if not authorization or not authorization.lower().startswith("bearer "):
         raise HTTPException(status_code=401, detail="Нужна авторизация")
@@ -65,13 +89,30 @@ class Message(BaseModel):
 class ChatIn(BaseModel):
     message: str = Field(min_length=1, max_length=4000)
     history: list[Message] = Field(default_factory=list)
+    # fast — быстро и дёшево, smart — обычный, deep — думает дольше
+    mode: str = Field(default="smart", max_length=12)
+
+
+@router.get("/ai/diag")
+def ai_diag() -> dict:
+    """Самопроверка: видит ли сервер ключ и базовый адрес."""
+    key = os.environ.get("AI_API_KEY", "")
+    base = os.environ.get("AI_BASE_URL", "")
+
+    return {
+        "key_present": bool(key),
+        "key_len": len(key),
+        "key_start": key[:6],
+        "base": base,
+        "models": models(),
+    }
 
 
 @router.get("/ai/status")
 def ai_status() -> dict:
     return {
         "ready": ai_ready(),
-        "model": os.environ.get("AI_MODEL", "gpt-4o-mini"),
+        "models": models(),
     }
 
 
@@ -99,7 +140,10 @@ def ai_chat(body: ChatIn, authorization: str | None = Header(default=None)) -> d
 
     base = (os.environ.get("AI_BASE_URL") or "https://api.openai.com/v1")
     base = base.rstrip("/")
-    model = os.environ.get("AI_MODEL") or "gpt-4o-mini"
+
+    table = models()
+    mode = body.mode if body.mode in table else "smart"
+    model = table[mode]
 
     messages = [
         {"role": "system", "content": SYSTEM_PROMPT},
@@ -123,8 +167,8 @@ def ai_chat(body: ChatIn, authorization: str | None = Header(default=None)) -> d
     payload = {
         "model": model,
         "messages": messages,
-        "temperature": 0.6,
-        "max_tokens": 700,
+        "temperature": 0.6 if mode != "deep" else 0.4,
+        "max_tokens": 700 if mode != "deep" else 1600,
     }
 
     try:
@@ -175,4 +219,5 @@ def ai_chat(body: ChatIn, authorization: str | None = Header(default=None)) -> d
     return {
         "reply": (reply or "").strip()[:8000],
         "model": model,
+        "mode": mode,
     }
