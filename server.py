@@ -22,6 +22,16 @@ api._settings = settings
 
 @asynccontextmanager
 async def lifespan(app: FastAPI):
+    import os as _os
+
+    _key = _os.environ.get("AI_API_KEY", "")
+    _base = _os.environ.get("AI_BASE_URL", "")
+
+    print(
+        f"[ai] ключ: {'ЕСТЬ (' + str(len(_key)) + ' симв.)' if _key else 'НЕТ'}"
+        f" | база: {_base or 'по умолчанию'}",
+        flush=True,
+    )
     app.state.bot = None
     app.state.dispatcher = None
     app.state.poller = None
