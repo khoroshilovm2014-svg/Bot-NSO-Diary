@@ -60,18 +60,9 @@ def _clean(value: str, fallback: str) -> str:
     return text
 
 
-def models() -> dict[str, str]:
-    """Три уровня: дешёвый, умный, максимальный.
-
-    Переопределяются переменными AI_MODEL_FAST / SMART / DEEP.
-    """
-    base = os.environ.get("AI_MODEL") or ""
-
-    return {
-        "fast": _clean(os.environ.get("AI_MODEL_FAST", ""), base or "gpt-4o-mini"),
-        "smart": _clean(os.environ.get("AI_MODEL_SMART", ""), base or "deepseek-chat"),
-        "deep": _clean(os.environ.get("AI_MODEL_DEEP", ""), "deepseek-reasoner"),
-    }
+def current_model() -> str:
+    """Одна модель на всё приложение. По умолчанию DeepSeek."""
+    return _clean(os.environ.get("AI_MODEL", ""), "deepseek-chat")
 
 
 def _student(authorization: str | None) -> dict:
@@ -102,8 +93,7 @@ def ai_probe(mode: str = "fast") -> dict:
     if not key:
         return {"ok": False, "step": "env", "detail": "AI_API_KEY не задан"}
 
-    table = models()
-    model = table.get(mode, table["smart"])
+    model = current_model()
 
     try:
         with httpx.Client(timeout=40) as client:
@@ -148,7 +138,7 @@ def ai_diag() -> dict:
         "key_len": len(key),
         "key_start": key[:6],
         "base": base,
-        "models": models(),
+        "model": current_model(),
     }
 
 
@@ -156,7 +146,8 @@ def ai_diag() -> dict:
 def ai_status() -> dict:
     return {
         "ready": ai_ready(),
-        "models": models(),
+        "model": current_model(),
+        "base": os.environ.get("AI_BASE_URL", ""),
     }
 
 
@@ -185,9 +176,7 @@ def ai_chat(body: ChatIn, authorization: str | None = Header(default=None)) -> d
     base = (os.environ.get("AI_BASE_URL") or "https://api.openai.com/v1")
     base = base.rstrip("/")
 
-    table = models()
-    mode = body.mode if body.mode in table else "smart"
-    model = table[mode]
+    model = current_model()
 
     messages = [
         {"role": "system", "content": SYSTEM_PROMPT},
@@ -211,8 +200,8 @@ def ai_chat(body: ChatIn, authorization: str | None = Header(default=None)) -> d
     payload = {
         "model": model,
         "messages": messages,
-        "temperature": 0.6 if mode != "deep" else 0.4,
-        "max_tokens": 700 if mode != "deep" else 1600,
+        "temperature": 0.6,
+        "max_tokens": 900,
     }
 
     try:
@@ -263,5 +252,4 @@ def ai_chat(body: ChatIn, authorization: str | None = Header(default=None)) -> d
     return {
         "reply": (reply or "").strip()[:8000],
         "model": model,
-        "mode": mode,
     }
