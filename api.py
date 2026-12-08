@@ -1964,3 +1964,10 @@ try:
     router.include_router(stats_router)
 except Exception:  # noqa: BLE001 — цифры не критичны
     pass
+
+try:
+    from site_extra import router as site_router
+
+    router.include_router(site_router)
+except Exception:  # noqa: BLE001 — серверы и донат не критичны
+    pass
