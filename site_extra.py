@@ -49,14 +49,6 @@ DEFAULT_SERVERS = [
         "ping": 900,
         "note": "Отправляет коды входа на почту",
     },
-    {
-        "id": "bot",
-        "name": "Телеграм-бот",
-        "region": "Render · Европа",
-        "status": "slow",
-        "ping": 2400,
-        "note": "Поддержка и уведомления",
-    },
 ]
 
 DEFAULT_DONATE = {

@@ -38,6 +38,10 @@ async def lifespan(app: FastAPI):
 
     api.ensure_demo_student()
 
+    if _os.environ.get("BOT_DISABLED") == "1":
+        print("[bot] выключен переменной BOT_DISABLED=1", flush=True)
+        settings.bot_enabled = False
+
     if settings.bot_enabled:
         from bot import build_bot, setup_bot
 
