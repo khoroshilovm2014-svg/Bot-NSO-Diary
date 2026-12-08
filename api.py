@@ -1957,3 +1957,10 @@ try:
     router.include_router(ai_router)
 except Exception:  # noqa: BLE001 — ИИ-агент не критичен
     pass
+
+try:
+    from stats import router as stats_router
+
+    router.include_router(stats_router)
+except Exception:  # noqa: BLE001 — цифры не критичны
+    pass
