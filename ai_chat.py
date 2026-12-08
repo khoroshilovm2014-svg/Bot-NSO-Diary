@@ -93,6 +93,50 @@ class ChatIn(BaseModel):
     mode: str = Field(default="smart", max_length=12)
 
 
+@router.get("/ai/probe")
+def ai_probe(mode: str = "fast") -> dict:
+    """Проверяет шлюз живым запросом. Тратит 5 токенов."""
+    key = os.environ.get("AI_API_KEY", "")
+    base = (os.environ.get("AI_BASE_URL") or "https://api.openai.com/v1").rstrip("/")
+
+    if not key:
+        return {"ok": False, "step": "env", "detail": "AI_API_KEY не задан"}
+
+    table = models()
+    model = table.get(mode, table["smart"])
+
+    try:
+        with httpx.Client(timeout=40) as client:
+            response = client.post(
+                f"{base}/chat/completions",
+                headers={
+                    "Authorization": f"Bearer {key}",
+                    "Content-Type": "application/json",
+                },
+                json={
+                    "model": model,
+                    "messages": [{"role": "user", "content": "ок"}],
+                    "max_tokens": 5,
+                },
+            )
+    except Exception as error:  # noqa: BLE001
+        return {
+            "ok": False,
+            "step": "network",
+            "detail": f"{type(error).__name__}: {str(error)[:120]}",
+        }
+
+    text = (response.text or "")[:300]
+
+    return {
+        "ok": response.status_code < 400,
+        "step": "gateway",
+        "model": model,
+        "status": response.status_code,
+        "body": text,
+    }
+
+
 @router.get("/ai/diag")
 def ai_diag() -> dict:
     """Самопроверка: видит ли сервер ключ и базовый адрес."""
