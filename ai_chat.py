@@ -394,15 +394,14 @@ def ai_chat(body: ChatIn, authorization: str | None = Header(default=None)) -> d
     history.append(now)
     _USAGE[student["id"]] = history
 
+    # GigaChat разрешает только одно system-сообщение — склеиваем в одно.
+    about = (
+        f"Ученик: {student.get('full_name') or 'ученик'}, "
+        f"класс: {student.get('class_name') or 'не указан'}."
+    )
+
     messages = [
-        {"role": "system", "content": SYSTEM_PROMPT},
-        {
-            "role": "system",
-            "content": (
-                f"Ученик: {student.get('full_name') or 'ученик'}, "
-                f"класс: {student.get('class_name') or 'не указан'}."
-            ),
-        },
+        {"role": "system", "content": SYSTEM_PROMPT + "\n\n" + about},
     ]
 
     for item in body.history[-10:]:
