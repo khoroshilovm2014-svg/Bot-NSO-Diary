@@ -167,6 +167,14 @@ class ServerPatch(BaseModel):
     note: str = Field(default="", max_length=200)
 
 
+class ServerIn(BaseModel):
+    name: str = Field(min_length=2, max_length=60)
+    region: str = Field(default="", max_length=60)
+    status: str = Field(default="ok", max_length=10)
+    ping: int = Field(default=0, ge=0, le=600000)
+    note: str = Field(default="", max_length=200)
+
+
 class DonateIn(BaseModel):
     enabled: bool = False
     bank: str = Field(default="tbank", max_length=20)
@@ -233,6 +241,60 @@ def patch_server(
 
     if not found:
         raise HTTPException(status_code=404, detail="Сервер не найден")
+
+    _write("servers", json.dumps(items, ensure_ascii=False))
+
+    return {"ok": True, "servers": items}
+
+
+@router.post("/admin/servers")
+def add_server(
+    body: ServerIn,
+    _: dict = Depends(_admin_guard()),
+) -> dict:
+    """Добавляет сервер в список."""
+    items = _servers()
+
+    server_id = "s" + str(len(items) + 1)
+    used = {item.get("id") for item in items}
+
+    counter = 1
+    while server_id in used:
+        counter += 1
+        server_id = "s" + str(len(items) + 1) + "_" + str(counter)
+
+    items.append(
+        {
+            "id": server_id,
+            "name": body.name.strip(),
+            "region": body.region.strip(),
+            "status": body.status if body.status in {"ok", "slow", "down"} else "ok",
+            "ping": body.ping,
+            "note": body.note.strip(),
+        }
+    )
+
+    _write("servers", json.dumps(items, ensure_ascii=False))
+
+    return {"ok": True, "servers": items}
+
+
+@router.delete("/admin/servers/{server_id}")
+def delete_server(
+    server_id: str,
+    _: dict = Depends(_admin_guard()),
+) -> dict:
+    items = [item for item in _servers() if item.get("id") != server_id]
+
+    _write("servers", json.dumps(items, ensure_ascii=False))
+
+    return {"ok": True, "servers": items}
+
+
+@router.post("/admin/servers/reset")
+def reset_servers(_: dict = Depends(_admin_guard())) -> dict:
+    """Возвращает список серверов по умолчанию."""
+    items = [dict(item) for item in DEFAULT_SERVERS]
 
     _write("servers", json.dumps(items, ensure_ascii=False))
 
