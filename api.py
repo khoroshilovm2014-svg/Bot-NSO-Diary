@@ -1113,8 +1113,19 @@ def me(student: dict = Depends(current_student)) -> dict:
 
 @router.get("/marks")
 def marks(student: dict = Depends(current_student), store=Depends(get_store)) -> dict:
+    """Оценки ученика и средние баллы, посчитанные школой."""
     rows = store.list_marks(student["id"])
-    return {"items": rows}
+
+    averages: list[dict] = []
+    getter = getattr(store, "list_averages", None)
+
+    if callable(getter):
+        try:
+            averages = getter(student["id"]) or []
+        except Exception:  # noqa: BLE001
+            averages = []
+
+    return {"items": rows, "averages": averages}
 
 
 @router.get("/schedule")
@@ -1569,6 +1580,15 @@ class FileIn(BaseModel):
     data: str = Field(default="", max_length=6000000)
 
 
+class BookmarkAverageIn(BaseModel):
+    """Строка таблицы «Отметки из журнала» — как её показывает школа."""
+
+    subject: str = Field(default="", max_length=120)
+    marks: list[str] = Field(default_factory=list)
+    average: str = Field(default="", max_length=10)
+    final_mark: str = Field(default="", max_length=10)
+
+
 class BookmarkIn(BaseModel):
     """Данные, собранные закладкой на странице дневника."""
 
@@ -1576,6 +1596,7 @@ class BookmarkIn(BaseModel):
     grades: list[BookmarkMarkIn] = Field(default_factory=list)
     days: list[BookmarkDayIn] = Field(default_factory=list)
     files: list[FileIn] = Field(default_factory=list)
+    averages: list[BookmarkAverageIn] = Field(default_factory=list)
 
 
 class BookmarkOut(BaseModel):
@@ -1874,6 +1895,33 @@ def ingest_bookmarklet(body: BookmarkIn, store=Depends(get_store)) -> BookmarkOu
         marks_saved = store.insert_marks(
             student["id"], build_rows(drop_fraction_halves(merged))
         )
+
+    # --- Средние баллы из журнала ---------------------------------------
+    #
+    # Школа считает средний по-своему (с учётом весов и «Н»), поэтому
+    # не вычисляем его сами, а берём готовое число из таблицы журнала.
+    averages_saved = 0
+
+    if body.averages:
+        setter = getattr(store, "save_averages", None)
+
+        if callable(setter):
+            try:
+                averages_saved = setter(
+                    student["id"],
+                    [
+                        {
+                            "subject": (row.subject or "").strip(),
+                            "marks": row.marks,
+                            "average": (row.average or "").strip(),
+                            "final_mark": (row.final_mark or "").strip(),
+                        }
+                        for row in body.averages
+                        if (row.subject or "").strip() and row.average
+                    ],
+                )
+            except Exception:  # noqa: BLE001 — таблицы может ещё не быть
+                averages_saved = 0
 
     # --- Файлы домашних заданий -------------------------------------------
     files_saved = 0

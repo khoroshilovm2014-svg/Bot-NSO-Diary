@@ -147,6 +147,73 @@ class SupabaseStore:
             prefer="return=minimal",
         )
 
+    def save_averages(self, student_id: str, rows: list[dict]) -> int:
+        """Заменяет средние баллы ученика данными из журнала школы."""
+        if not rows:
+            return 0
+
+        # Запасное хранилище: работает, даже если миграция ещё не выполнена
+        if not hasattr(self, "_averages_fallback"):
+            self._averages_fallback = {}
+
+        self._averages_fallback[student_id] = [
+            {
+                "subject": row["subject"],
+                "average": row["average"],
+                "final_mark": row.get("final_mark") or "",
+                "marks": row.get("marks") or [],
+            }
+            for row in rows
+        ]
+
+        self._request(
+            "DELETE",
+            "subject_averages",
+            params={"student_id": f"eq.{student_id}"},
+            prefer="return=minimal",
+        )
+
+        payload = [
+            {
+                "student_id": student_id,
+                "subject": row["subject"],
+                "average": row["average"],
+                "final_mark": row.get("final_mark") or "",
+                "marks": row.get("marks") or [],
+            }
+            for row in rows
+        ]
+
+        self._request(
+            "POST",
+            "subject_averages",
+            body=payload,
+            prefer="return=minimal",
+        )
+
+        return len(payload)
+
+    def list_averages(self, student_id: str) -> list[dict]:
+        """Средние баллы ученика по предметам."""
+        try:
+            rows = self._request(
+                "GET",
+                "subject_averages",
+                params={
+                    "student_id": f"eq.{student_id}",
+                    "select": "subject,average,final_mark,marks",
+                    "order": "subject",
+                },
+            ) or []
+        except Exception:  # noqa: BLE001 — таблицы может ещё не быть
+            rows = []
+
+        if rows:
+            return rows
+
+        fallback = getattr(self, "_averages_fallback", {})
+        return fallback.get(student_id, [])
+
     def set_eljur(self, student_id: str, cookies_enc: str,
                   user_id: str) -> None:
         """Сохраняет зашифрованные cookies портала."""
@@ -726,6 +793,26 @@ class MemoryStore:
         student = self.students.get(student_id)
         if student:
             student["email"] = (email or "").strip().lower()
+
+    def save_averages(self, student_id: str, rows: list[dict]) -> int:
+        student = self.students.get(student_id)
+
+        if student is not None:
+            student["averages"] = [
+                {
+                    "subject": row["subject"],
+                    "average": row["average"],
+                    "final_mark": row.get("final_mark") or "",
+                    "marks": row.get("marks") or [],
+                }
+                for row in rows
+            ]
+
+        return len(rows)
+
+    def list_averages(self, student_id: str) -> list[dict]:
+        student = self.students.get(student_id) or {}
+        return student.get("averages") or []
 
     def set_eljur(self, student_id: str, cookies_enc: str,
                   user_id: str) -> None:
