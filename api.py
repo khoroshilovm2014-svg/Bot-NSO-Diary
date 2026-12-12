@@ -1635,7 +1635,10 @@ def ingest_bookmarklet(body: BookmarkIn, store=Depends(get_store)) -> BookmarkOu
         if key is None:
             continue
 
-        page_counts[key] += 1
+        # Точный дубль (тот же предмет, оценка и дата) — это ОДНА запись.
+        # Раньше считали «сколько раз встретилось», из-за чего появлялись
+        # лишние оценки при повторной синхронизации.
+        page_counts[key] = 1
         page_labels.setdefault(
             key, ((item.subject or "").strip(), (item.mark or "").strip())
         )
@@ -1652,10 +1655,46 @@ def ingest_bookmarklet(body: BookmarkIn, store=Depends(get_store)) -> BookmarkOu
                 if key is None:
                     continue
 
-                diary_counts[key] += 1
+                diary_counts[key] = 1
                 page_labels.setdefault(
                     key, ((lesson.subject or "").strip(), (mark or "").strip())
                 )
+
+    def drop_fraction_halves(counts: Counter) -> Counter:
+        """Если есть «5/4», убираем отдельные «5» и «4» за тот же день.
+
+        Дневник иногда отдаёт двойную оценку одной записью, а страница
+        успеваемости — двумя отдельными. Без этой чистки они складываются
+        и появляются «лишние» оценки.
+        """
+        fractions: dict[tuple[str, str], set[str]] = {}
+
+        for subject, mark, mark_date in counts:
+            if "/" in mark:
+                parts = {
+                    piece.strip()
+                    for piece in mark.split("/")
+                    if piece.strip() in {"1", "2", "3", "4", "5"}
+                }
+
+                if len(parts) == 2:
+                    fractions.setdefault((subject, mark_date), set()).update(parts)
+
+        if not fractions:
+            return counts
+
+        cleaned: Counter = Counter()
+
+        for key, count in counts.items():
+            subject, mark, mark_date = key
+            halves = fractions.get((subject, mark_date))
+
+            if halves and "/" not in mark and mark in halves:
+                continue
+
+            cleaned[key] = count
+
+        return cleaned
 
     def build_rows(counts: Counter) -> list[dict]:
         """Разворачивает счётчики обратно в строки оценок."""
@@ -1709,7 +1748,9 @@ def ingest_bookmarklet(body: BookmarkIn, store=Depends(get_store)) -> BookmarkOu
             fused_counts[key] = count
 
         store.clear_marks(student["id"])
-        marks_saved = store.insert_marks(student["id"], build_rows(fused_counts))
+        marks_saved = store.insert_marks(
+            student["id"], build_rows(drop_fraction_halves(fused_counts))
+        )
 
     elif diary_counts:
         # Только неделя: дополняем, не стирая остальное.
@@ -1743,7 +1784,9 @@ def ingest_bookmarklet(body: BookmarkIn, store=Depends(get_store)) -> BookmarkOu
                 merged[key] = count
 
         store.clear_marks(student["id"])
-        marks_saved = store.insert_marks(student["id"], build_rows(merged))
+        marks_saved = store.insert_marks(
+            student["id"], build_rows(drop_fraction_halves(merged))
+        )
 
     # --- Файлы домашних заданий -------------------------------------------
     files_saved = 0
