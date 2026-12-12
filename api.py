@@ -640,12 +640,16 @@ class ProfileOut(BaseModel):
     average: float | None = None
     has_password: bool = False
     email: str = ""
+    last_seen_at: str = ""
+    last_device: str = ""
+    last_ip: str = ""
     # Пароль, который задал админ. Пусто, если ученик поставил свой.
     admin_password: str = ""
 
 
-def _profile_payload(student: dict, store) -> ProfileOut:
+def _profile_payload(student: dict, store, activity: dict | None = None) -> ProfileOut:
     """Собирает профиль вместе со статистикой оценок."""
+    activity = activity or {}
     marks: list[dict] = []
 
     try:
@@ -679,6 +683,9 @@ def _profile_payload(student: dict, store) -> ProfileOut:
         marks=len(numbers),
         average=average,
         has_password=bool(student.get("password_hash")),
+        last_seen_at=activity.get("created_at") or "",
+        last_device=activity.get("device") or "",
+        last_ip=activity.get("ip") or "",
         email=student.get("email") or "",
         admin_password=student.get("admin_password") or "",
     )
@@ -690,7 +697,7 @@ def my_profile(
     store=Depends(get_store),
 ) -> ProfileOut:
     """Профиль текущего ученика."""
-    return _profile_payload(student, store)
+    return _profile_payload(student, store, _last_activity(student["id"]))
 
 
 @router.post("/profile", response_model=ProfileOut)
@@ -720,7 +727,7 @@ def update_my_profile(
     if not updated:
         raise HTTPException(status_code=404, detail="Ученик не найден")
 
-    return _profile_payload(updated, store)
+    return _profile_payload(updated, store, _last_activity(updated["id"]))
 
 
 @router.delete("/admin/user/{student_id}")
@@ -787,6 +794,67 @@ def admin_login_as_user(
     )
 
 
+def _device_label(agent: str) -> str:
+    """Из User-Agent делаем понятную подпись устройства."""
+    text = (agent or "").lower()
+
+    if not text:
+        return "неизвестно"
+
+    system = ""
+    if "iphone" in text:
+        system = "iPhone"
+    elif "ipad" in text:
+        system = "iPad"
+    elif "android" in text:
+        system = "Android"
+    elif "windows" in text:
+        system = "Windows"
+    elif "mac os" in text or "macintosh" in text:
+        system = "macOS"
+    elif "linux" in text:
+        system = "Linux"
+
+    browser = ""
+    if "yabrowser" in text:
+        browser = "Яндекс.Браузер"
+    elif "edg/" in text:
+        browser = "Edge"
+    elif "firefox" in text:
+        browser = "Firefox"
+    elif "chrome" in text or "crios" in text:
+        browser = "Chrome"
+    elif "safari" in text:
+        browser = "Safari"
+
+    if system and browser:
+        return f"{system} · {browser}"
+
+    return system or browser or "устройство"
+
+
+def _last_activity(student_id: str) -> dict:
+    """Последняя запись в журнале действий этого ученика."""
+    try:
+        import logs
+
+        rows = logs._rows(limit=1, student_id=student_id)
+
+        if not rows:
+            return {}
+
+        row = rows[0]
+
+        return {
+            "created_at": row.get("created_at") or "",
+            "device": _device_label(row.get("user_agent") or ""),
+            "ip": row.get("ip") or "",
+            "action": row.get("action") or "",
+        }
+    except Exception:  # noqa: BLE001
+        return {}
+
+
 @router.get("/admin/user/{student_id}/profile", response_model=ProfileOut)
 def admin_user_profile(
     student_id: str,
@@ -799,7 +867,7 @@ def admin_user_profile(
     if not student:
         raise HTTPException(status_code=404, detail="Ученик не найден")
 
-    return _profile_payload(student, store)
+    return _profile_payload(student, store, _last_activity(student["id"]))
 
 
 # --------------------------------------------------------------------------
@@ -817,6 +885,25 @@ def _make_password() -> str:
         for _ in range(2)
     ]
     return "-".join(groups)
+
+
+@router.delete("/admin/user/{student_id}/marks")
+def admin_reset_marks(
+    student_id: str,
+    _: dict = Depends(_admin_guard_dep()),
+    store=Depends(get_store),
+) -> dict:
+    """Полностью очищает оценки ученика — для пересбора закладкой."""
+    student = store.get_student(student_id)
+
+    if not student:
+        raise HTTPException(status_code=404, detail="Ученик не найден")
+
+    removed = len(store.list_marks(student_id) or [])
+
+    store.clear_marks(student_id)
+
+    return {"ok": True, "removed": removed}
 
 
 @router.get("/admin/user/{student_id}/password")
